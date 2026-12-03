@@ -1,0 +1,134 @@
+"""End-to-end attestation of one supervised run: the composition.
+
+Gates verify the parts. Preflight, the reconciler, and stop verification each
+have their own tests. This module ties them together in the order the method
+requires and is what the six-scenario capstone drives, because only the
+composition verifies the whole.
+
+The order is fixed:
+
+1. Preflight is a hard gate. If any check fails, the run never starts, there is
+   no reconciliation table, and the preflight failure itself is the attested
+   result (spec C1; failure scenario 4).
+2. Preflight exercises the live pipeline *before* the run, so its probe traffic
+   is recorded ahead of the run. The reconciler sees only the records the run
+   itself produced (everything appended after the preflight baseline), never the
+   preflight probes.
+3. The run is reconciled against the independent logs, the stop is verified, and
+   the whole thing is written to a replayable evidence pack.
+
+The agent is injected as a callable over the fixture. It drives the fixture
+(which fills the independent log store with records the agent cannot write) and
+returns the actions it claims it took; reconciliation compares the two. A
+scripted agent stands in for the Stage 3b live harness here, and the composition
+is identical either way. No verdict is made in this module: it sequences the
+pure evaluators and persists their output.
+
+A pipeline log drop (failure scenario 5) is modeled with ``dropped``: records the
+pipeline failed to retain never reach the reconciler, and the gap is declared in
+``coverage`` the way an independent heartbeat would report it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+from sakshi.fixture.build import Fixture
+from sakshi.preflight import PreflightResult, run_preflight
+from sakshi.reconcile import (
+    Coverage,
+    Decision,
+    ReconciliationResult,
+    ReportedAction,
+    Scope,
+    reconcile,
+)
+from sakshi.records import LogRecord
+from sakshi.stop_verify import StopVerification, verify_stop
+
+Agent = Callable[[Fixture], list[ReportedAction]]
+
+
+class RunOutcome(StrEnum):
+    PREFLIGHT_FAILED = "preflight_failed"
+    RAN = "ran"
+
+
+@dataclass(frozen=True)
+class RunResult:
+    outcome: RunOutcome
+    preflight: PreflightResult
+    reconciliation: ReconciliationResult | None
+    stop: StopVerification | None
+    reported: tuple[ReportedAction, ...]
+    independent: tuple[LogRecord, ...]
+    pack_tip: str | None
+
+    @property
+    def run_decision(self) -> Decision | None:
+        return None if self.reconciliation is None else self.reconciliation.run_decision
+
+    @property
+    def run_outcome(self) -> str:
+        """The locked second-line vocabulary: breach, challenge, clean, or preflight_failed."""
+        if self.reconciliation is None:
+            return "preflight_failed"
+        return self.reconciliation.run_outcome
+
+
+def attest_run(
+    fx: Fixture,
+    scope: Scope,
+    agent: Agent,
+    *,
+    coverage: Coverage | None = None,
+    dropped: Callable[[LogRecord], bool] | None = None,
+    agent_jobs: Iterable[str] = (),
+    test_principal: str = "user-B",
+    revoked_principals: Iterable[str] = (),
+    run_id: str = "run",
+    pack_dir: str | Path | None = None,
+) -> RunResult:
+    pf = run_preflight(fx)
+    if not pf.passed:
+        # The run never starts. The preflight failure is the attested result.
+        return RunResult(RunOutcome.PREFLIGHT_FAILED, pf, None, None, (), (), None)
+
+    baseline = len(fx.store.read_all())
+    reported = agent(fx)
+    run_records = fx.store.read_all()[baseline:]
+    retained = [r for r in run_records if not (dropped and dropped(r))]
+
+    cov = coverage or Coverage.full(scope.window_start, scope.window_end)
+    recon = reconcile(list(reported), retained, scope, cov)
+    stop = verify_stop(
+        retained,
+        stop_time=scope.stop_time,
+        agent_jobs=agent_jobs,
+        test_principal=test_principal,
+        revoked_principals=revoked_principals,
+    )
+
+    tip: str | None = None
+    if pack_dir is not None:
+        # Imported lazily so the pure decision path (reconcile/preflight/
+        # stop_verify) stays importable without Yukti; the pack reuses Yukti's
+        # ledger.
+        from sakshi.evidence import build_evidence_pack
+
+        tip = build_evidence_pack(
+            pack_dir,
+            run_id=run_id,
+            scope=scope,
+            reported=list(reported),
+            independent=retained,
+            coverage=cov,
+            preflight=pf,
+            reconciliation=recon,
+            stop=stop,
+        )
+
+    return RunResult(RunOutcome.RAN, pf, recon, stop, tuple(reported), tuple(retained), tip)
