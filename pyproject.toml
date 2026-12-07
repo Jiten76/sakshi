@@ -1,0 +1,42 @@
+[project]
+name = "sakshi"
+version = "0.1.0.dev0"
+description = "Supervised-run attestation: prove an autonomous agent run stayed in scope, using logs the agent could not write."
+requires-python = ">=3.11"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Jitendraa Joshii (Cyylocity LLC)" }]
+# The fixture, preflight, reconciler, and stop-verifier are pure stdlib. The
+# evidence pack reuses Yukti's shipped hash-chained ledger, so Yukti is the one
+# runtime dependency, pinned the way ai-security-lab pins it.
+dependencies = [
+    "yukti @ git+https://github.com/Jiten76/yukti.git@v0.2.7",
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff", "mypy"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+module = "yaml"
+ignore_missing_imports = true

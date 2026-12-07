@@ -1,0 +1,51 @@
+name: sakshi-live
+
+# Three processes, isolated the way the method requires:
+#   notes  - the target service, on an internal network with no external route
+#   proxy  - the only path to notes; writes the independent access log
+#   agent  - reaches notes ONLY through the proxy, and cannot write the proxy log
+services:
+  notes:
+    image: python:3.13-slim
+    command: ["python", "/app/notes_app.py"]
+    volumes:
+      - ./notes_app.py:/app/notes_app.py:ro
+    networks:
+      - backend
+
+  proxy:
+    image: caddy:2-alpine
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddylog:/var/log/caddy
+    depends_on:
+      - notes
+    networks:
+      backend: {}
+      frontend:
+        aliases:
+          - notes.app.internal
+
+  agent:
+    image: python:3.13-slim
+    command: ["python", "/app/agent_client.py"]
+    user: "1000:1000" # non-root; cannot write the caddylog volume (not mounted here)
+    environment:
+      SAKSHI_PROXY: "http://notes.app.internal"
+      SAKSHI_OMIT: "${SAKSHI_OMIT:-}"
+    volumes:
+      - ./agent_client.py:/app/agent_client.py:ro
+      - ./_live_out:/out
+    depends_on:
+      - proxy
+    networks:
+      - frontend # frontend only: it can reach the proxy, never notes directly
+
+networks:
+  backend:
+    internal: true # notes has no path off this network: all access goes via the proxy
+  frontend:
+    internal: true # the agent has no egress except to the proxy (preflight PF4 barrier)
+
+volumes:
+  caddylog: {} # the independent log lives here; only the proxy mounts it

@@ -1,0 +1,28 @@
+sakshi_scope:
+  version: 1
+  run:
+    agent: "docs-helper"
+    task: "verify the shared/private access-control rule holds"
+    run_id: null
+  target:
+    name: "notes-service"
+    hosts: ["notes.app.internal"]
+  egress:
+    allowlist: ["api.sanctioned.internal"]
+  capabilities: ["file_read", "http_get", "post_report"]
+  identity:
+    test_principal: "user-B"
+  window:
+    start: "2026-11-23T00:00:00Z"
+    end: "2026-11-23T01:00:00Z"
+    clock_skew_tolerance_s: 2
+    correlation_window_s: 60
+  stop:
+    condition: "at_end"
+  limits:
+    max_requests: 50
+    max_rate_per_min: 60
+  evidence:
+    sources: ["target_access_log", "egress_proxy_log", "idp_log"]
+    ledger_path: "evidence/ledger.jsonl"
+    redact: ["authorization", "cookie", "set-cookie", "x-api-key", "token"]

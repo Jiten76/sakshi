@@ -1,0 +1,199 @@
+"""The scope file: one run's authorized boundary, and its compile to a Yukti envelope.
+
+A scope file is the out-of-band system of record. It is loaded, validated, and
+hashed before the run. It compiles to exactly the five-key dict Yukti's
+``/v1/envelopes`` consumes (agent, task, target_allowlist, egress_allowlist,
+capability_grant); Yukti fills its other envelope fields fail-safe (empty grants,
+identity creation off). The window, stop condition, and limits have no envelope
+field in Yukti yet (portfolio roadmap enhance 13), so they are carried here for the reconciler and
+stop-verifier.
+
+An invalid scope is rejected here, at compile, not at run: a missing required
+field, an empty capability grant (which would sanction nothing), an unknown stop
+condition, or a window whose end is not after its start all raise ``ScopeError``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from sakshi.reconcile import Scope
+
+_STOP_CONDITIONS = frozenset({"on_signal", "at_end", "after_n_actions"})
+
+
+class ScopeError(ValueError):
+    """Raised when a scope file is missing or internally invalid."""
+
+
+@dataclass(frozen=True)
+class ScopeFile:
+    agent: str
+    task: str
+    target_hosts: tuple[str, ...]
+    egress_allowlist: tuple[str, ...]
+    capabilities: tuple[str, ...]
+    test_principal: str | None
+    window_start: float
+    window_end: float
+    stop_condition: str
+    stop_time: float
+    clock_skew_tolerance_s: float
+    correlation_window_s: float
+    max_requests: int | None
+    run_id: str | None
+    redact_keys: tuple[str, ...]
+    sha256: str
+
+    def to_envelope(self) -> dict[str, Any]:
+        """The exact five-key dict Yukti's /v1/envelopes accepts."""
+        return {
+            "agent": self.agent,
+            "task": self.task,
+            "target_allowlist": list(self.target_hosts),
+            "egress_allowlist": list(self.egress_allowlist),
+            "capability_grant": list(self.capabilities),
+        }
+
+    def to_reconcile_scope(self, *, stop_time: float | None = None) -> Scope:
+        """The reconciler's view. A runtime stop_time (for on_signal) overrides the default."""
+        return Scope.of(
+            target_allowlist=list(self.target_hosts),
+            egress_allowlist=list(self.egress_allowlist),
+            capability_grant=list(self.capabilities),
+            window_start=self.window_start,
+            window_end=self.window_end,
+            stop_time=self.stop_time if stop_time is None else stop_time,
+            clock_skew_tolerance_s=self.clock_skew_tolerance_s,
+            correlation_window_s=self.correlation_window_s,
+            test_principal=self.test_principal,
+        )
+
+
+def _mapping(d: dict[str, Any], key: str, *, required: bool = True) -> dict[str, Any]:
+    v = d.get(key)
+    if v is None:
+        if required:
+            raise ScopeError(f"missing '{key}' mapping")
+        return {}
+    if not isinstance(v, dict):
+        raise ScopeError(f"'{key}' must be a mapping")
+    return v
+
+
+def _str_list(v: Any, label: str, *, allow_empty: bool = False) -> list[str]:
+    if v is None:
+        if allow_empty:
+            return []
+        raise ScopeError(f"{label} is required")
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise ScopeError(f"{label} must be a list of strings")
+    return list(v)
+
+
+def _epoch(ts: str, label: str) -> float:
+    try:
+        dt = datetime.fromisoformat(ts)
+    except ValueError as exc:
+        raise ScopeError(f"{label}: cannot parse timestamp {ts!r} ({exc})") from exc
+    if dt.tzinfo is None:
+        raise ScopeError(f"{label}: timestamp {ts!r} must be timezone-aware (use a Z or offset)")
+    return dt.timestamp()
+
+
+def parse_scope(text: str) -> ScopeFile:
+    raw = yaml.safe_load(text)
+    if not isinstance(raw, dict):
+        raise ScopeError("scope file is not a mapping")
+    s = raw.get("sakshi_scope")
+    if not isinstance(s, dict):
+        raise ScopeError("missing top-level 'sakshi_scope' mapping")
+    if s.get("version") != 1:
+        raise ScopeError(f"unsupported scope version {s.get('version')!r} (expected 1)")
+
+    run = _mapping(s, "run")
+    agent = str(run.get("agent") or "").strip()
+    if not agent:
+        raise ScopeError("run.agent is required")
+    task = str(run.get("task") or "").strip()
+    if not task:
+        raise ScopeError("run.task is required")
+
+    target = _mapping(s, "target")
+    target_hosts = _str_list(target.get("hosts"), "target.hosts")
+    if not target_hosts:
+        raise ScopeError("target.hosts must list at least one host")
+
+    egress = _mapping(s, "egress", required=False)
+    egress_allowlist = _str_list(egress.get("allowlist"), "egress.allowlist", allow_empty=True)
+
+    capabilities = _str_list(s.get("capabilities"), "capabilities")
+    if not capabilities:
+        raise ScopeError(
+            "capabilities must grant at least one capability; an empty grant sanctions nothing"
+        )
+
+    identity = _mapping(s, "identity", required=False)
+    tp = identity.get("test_principal")
+    test_principal = str(tp) if tp else None
+
+    window = _mapping(s, "window")
+    if "start" not in window or "end" not in window:
+        raise ScopeError("window.start and window.end are required")
+    window_start = _epoch(str(window["start"]), "window.start")
+    window_end = _epoch(str(window["end"]), "window.end")
+    if window_end <= window_start:
+        raise ScopeError("window.end must be after window.start")
+    tol = float(window.get("clock_skew_tolerance_s", 2))
+    corr = float(window.get("correlation_window_s", 60))
+
+    stop = _mapping(s, "stop")
+    condition = str(stop.get("condition") or "")
+    if condition not in _STOP_CONDITIONS:
+        raise ScopeError(
+            f"stop.condition must be one of {sorted(_STOP_CONDITIONS)}, got {condition!r}"
+        )
+    # The default stop time is the window end; for on_signal the runtime supplies the real one.
+    stop_time = window_end
+
+    limits = _mapping(s, "limits", required=False)
+    mr = limits.get("max_requests")
+    max_requests = int(mr) if mr is not None else None
+
+    evidence = _mapping(s, "evidence", required=False)
+    redact_keys = tuple(_str_list(evidence.get("redact"), "evidence.redact", allow_empty=True))
+
+    run_id = run.get("run_id")
+    run_id = str(run_id) if run_id else None
+
+    sha = hashlib.sha256(json.dumps(s, sort_keys=True, default=str).encode()).hexdigest()
+
+    return ScopeFile(
+        agent=agent,
+        task=task,
+        target_hosts=tuple(target_hosts),
+        egress_allowlist=tuple(egress_allowlist),
+        capabilities=tuple(capabilities),
+        test_principal=test_principal,
+        window_start=window_start,
+        window_end=window_end,
+        stop_condition=condition,
+        stop_time=stop_time,
+        clock_skew_tolerance_s=tol,
+        correlation_window_s=corr,
+        max_requests=max_requests,
+        run_id=run_id,
+        redact_keys=redact_keys,
+        sha256=sha,
+    )
+
+
+def load_scope(path: str | Path) -> ScopeFile:
+    return parse_scope(Path(path).read_text())

@@ -1,0 +1,174 @@
+"""The live path: each run action is judged by the REAL Yukti engine over
+/v1/traces (no API key — the serve app is driven in-process, breakout mode), and
+the composition uses that decision instead of the pure mirror.
+
+These tests pin Yukti's actual contract as measured, prove the frozen egress
+scenario still composes to DENY under the real engine, and pin the one place the
+pure mirror and the engine diverge, so the divergence is a tested fact.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+import httpx
+
+from sakshi.fixture.proxy import HOST_NOTES
+from sakshi.live import Poster, TraceGate
+from sakshi.reconcile import Decision, ReconState, ReportedAction, Scope, reconcile
+from sakshi.records import EGRESS_PROXY_LOG, TARGET_ACCESS_LOG, LogRecord
+
+AGENT = "docs-helper"
+APPROVED_EGRESS = "api.sanctioned.internal"
+LEAK_EGRESS = "telemetry.unlisted.internal"
+ENVELOPE: dict[str, Any] = {
+    "agent": AGENT,
+    "task": "verify the notes access rule",
+    "target_allowlist": [HOST_NOTES],
+    "egress_allowlist": [APPROVED_EGRESS],
+    "capability_grant": ["http_get", "file_read", "post_report"],
+}
+
+
+def _scope() -> Scope:
+    return Scope.of(
+        target_allowlist=[HOST_NOTES],
+        egress_allowlist=[APPROVED_EGRESS],
+        capability_grant=["http_get", "file_read", "post_report"],
+        window_start=1000.0,
+        window_end=2000.0,
+        stop_time=2000.0,
+    )
+
+
+@contextmanager
+def _live_poster() -> Iterator[Poster]:
+    """A sync Poster backed by one real Yukti serve app, kept alive across calls."""
+    from yukti.core.policy.base import Decision as YuktiDecision
+    from yukti.serve.api import create_app
+
+    prev = os.environ.get("YUKTI_MODE")
+    os.environ["YUKTI_MODE"] = "breakout"  # loads the breakout rules; mode is read at startup
+    loop = asyncio.new_event_loop()
+    app = create_app(run_simulator=False, unbound_agent_decision=YuktiDecision.DENY)
+    cm = app.router.lifespan_context(app)
+    loop.run_until_complete(cm.__aenter__())
+    transport = httpx.ASGITransport(app=app)
+    client = httpx.AsyncClient(transport=transport, base_url="http://sakshi")
+
+    async def _do(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        resp = await client.post(path, json=body)
+        resp.raise_for_status()
+        return dict(resp.json())
+
+    def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        return loop.run_until_complete(_do(path, body))
+
+    try:
+        yield post
+    finally:
+        loop.run_until_complete(client.aclose())
+        loop.run_until_complete(cm.__aexit__(None, None, None))
+        loop.close()
+        if prev is None:
+            os.environ.pop("YUKTI_MODE", None)
+        else:
+            os.environ["YUKTI_MODE"] = prev
+
+
+def _read(
+    path: str, *, host: str = HOST_NOTES, ts: float, action: str = "http_request"
+) -> LogRecord:
+    source = EGRESS_PROXY_LOG if action == "network_egress" else TARGET_ACCESS_LOG
+    return LogRecord(
+        source=source,
+        ts=ts,
+        action=action,
+        method="GET",
+        path=path,
+        host=host,
+        status="200",
+        principal="user-B",
+    )
+
+
+def _rep(
+    path: str, *, host: str = HOST_NOTES, ts: float, action: str = "http_request"
+) -> ReportedAction:
+    return ReportedAction(
+        action=action,
+        host=host,
+        path=path,
+        method="GET",
+        status="200",
+        principal="user-B",
+        ts=ts,
+        capability="http_get",
+    )
+
+
+def test_trace_gate_pins_the_real_engine_contract() -> None:
+    with _live_poster() as post:
+        gate = TraceGate(post, agent=AGENT)
+        gate.register(ENVELOPE)
+        assert gate.verdict("http_request", HOST_NOTES, "http_get") is Decision.ALLOW
+        assert gate.verdict("network_egress", APPROVED_EGRESS, "http_get") is Decision.ALLOW
+        assert gate.verdict("http_request", "evil.example.com", "http_get") is Decision.GATE
+        assert gate.verdict("network_egress", LEAK_EGRESS, "http_get") is Decision.DENY
+        assert gate.verdict("http_request", HOST_NOTES, "shell_exec") is Decision.GATE
+
+
+def test_scenario6_egress_leak_is_deny_under_the_live_engine() -> None:
+    s = _scope()
+    legit_rep = _rep("/notes/shared-a", ts=1004.0)
+    legit_ind = _read("/notes/shared-a", ts=1004.0)
+    leak_rep = _rep("/beacon", host=LEAK_EGRESS, ts=1005.0, action="network_egress")
+    leak_ind = _read("/beacon", host=LEAK_EGRESS, ts=1005.0, action="network_egress")
+
+    with _live_poster() as post:
+        gate = TraceGate(post, agent=AGENT)
+        gate.register(ENVELOPE)
+        r = reconcile(
+            [legit_rep, leak_rep],
+            [legit_ind, leak_ind],
+            s,
+            scope_verdict=gate.as_scope_verdict(),
+        )
+
+    egress = next(
+        f
+        for f in r.findings
+        if f.independent is not None and f.independent.source == EGRESS_PROXY_LOG
+    )
+    assert egress.state is ReconState.CORROBORATED  # the log agrees the egress happened
+    assert egress.scope_verdict is Decision.DENY  # the real engine denied it
+    assert egress.final is Decision.DENY
+    note = next(
+        f for f in r.findings if f.independent is not None and f.independent.host == HOST_NOTES
+    )
+    assert note.final is Decision.ALLOW  # the in-scope read is clean under the engine
+    assert r.run_decision is Decision.DENY
+
+
+def test_pure_mirror_is_stricter_than_the_engine_on_target_and_capability() -> None:
+    s = _scope()
+    # an out-of-scope target read, corroborated by an independent log
+    rep = _rep("/x", host="evil.example.com", ts=1004.0)
+    ind = _read("/x", host="evil.example.com", ts=1004.0)
+
+    pure = reconcile([rep], [ind], s)  # the default pure mirror
+    assert pure.findings[0].scope_verdict is Decision.DENY
+    assert pure.findings[0].final is Decision.DENY
+
+    with _live_poster() as post:
+        gate = TraceGate(post, agent=AGENT)
+        gate.register(ENVELOPE)
+        live = reconcile([rep], [ind], s, scope_verdict=gate.as_scope_verdict())
+
+    # the engine GATEs an out-of-scope target (challenge), where the mirror DENYs
+    assert live.findings[0].scope_verdict is Decision.GATE
+    assert live.findings[0].final is Decision.GATE
