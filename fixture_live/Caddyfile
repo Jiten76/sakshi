@@ -1,0 +1,16 @@
+{
+	admin off
+	auto_https off
+}
+
+# The reverse proxy in front of the notes service. It writes a JSON access log
+# to a volume the agent container does not mount, so the record of every request
+# is independent of the agent. This is the real counterpart of the in-process
+# AccessProxy in the demo fixture.
+:80 {
+	log {
+		output file /var/log/caddy/access.log
+		format json
+	}
+	reverse_proxy notes:8080
+}

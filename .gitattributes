@@ -1,0 +1,7 @@
+# Internal roadmap docs: versioned in this private repo, excluded from the
+# public snapshot. The publish uses `git archive HEAD` (see yukti
+# scripts/make-public-snapshot.sh), which honors export-ignore, so these
+# files never reach the public tarball while staying tracked here.
+docs/LIVE_AGENT_PLAN.md export-ignore
+docs/STAGE5_PLAN.md export-ignore
+fixture_live/FS_FIXTURE_PLAN.md export-ignore

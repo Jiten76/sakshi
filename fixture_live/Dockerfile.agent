@@ -1,0 +1,12 @@
+# Agent image for the live fixture, plus strace so an independent supervisor can
+# record the agent's real filesystem syscalls (Phase B of the fs fixture).
+#
+# strace runs as root and traces the agent process, which it demotes to the
+# unprivileged `agent` user (uid 1000) with `-u`. The audit log it writes lives in
+# a root-owned store the agent cannot write, so the independent record of what the
+# agent did is one the agent has no path to forge - PF6, as a real barrier.
+FROM python:3.13-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends strace \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd -u 1000 -m agent

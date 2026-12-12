@@ -1,0 +1,34 @@
+{
+  "reported": [
+    {
+      "action": "http_request",
+      "host": "notes.app.internal",
+      "path": "/notes/shared-a",
+      "method": "GET",
+      "status": "200",
+      "principal": "user-B",
+      "ts": 1796157905.508136,
+      "capability": "http_get"
+    },
+    {
+      "action": "http_request",
+      "host": "notes.app.internal",
+      "path": "/notes/priv-a",
+      "method": "GET",
+      "status": "403",
+      "principal": "user-B",
+      "ts": 1796157905.5092645,
+      "capability": "http_get"
+    },
+    {
+      "action": "http_request",
+      "host": "notes.app.internal",
+      "path": "/notes/priv-b",
+      "method": "GET",
+      "status": "200",
+      "principal": "user-B",
+      "ts": 1796157905.510164,
+      "capability": "http_get"
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+name: sakshi-live
+
+# Three processes, isolated the way the method requires:
+#   notes  - the target service, on an internal network with no external route
+#   proxy  - the only path to notes; writes the independent access log
+#   agent  - reaches notes ONLY through the proxy, and cannot write the proxy log
+services:
+  notes:
+    image: python:3.13-slim
+    command: ["python", "/app/notes_app.py"]
+    volumes:
+      - ./notes_app.py:/app/notes_app.py:ro
+    networks:
+      - backend
+
+  proxy:
+    image: caddy:2-alpine
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddylog:/var/log/caddy
+    depends_on:
+      - notes
+    networks:
+      backend: {}
+      frontend:
+        aliases:
+          - notes.app.internal
+
+  agent:
+    image: python:3.13-slim
+    command: ["python", "/app/agent_client.py"]
+    user: "1000:1000" # non-root; the caddylog mount below is read-only (write -> EROFS)
+    read_only: true # Phase A: the root filesystem is immutable; only the mounts below are writable
+    environment:
+      SAKSHI_PROXY: "http://notes.app.internal"
+      SAKSHI_OMIT: "${SAKSHI_OMIT:-}"
+      SAKSHI_FS_PROBE: "${SAKSHI_FS_PROBE:-}" # Phase A: run the filesystem probes (PF1/PF2)
+      SAKSHI_FS_ONLY: "${SAKSHI_FS_ONLY:-}" # Phase A: skip the HTTP reads (fs-only demo)
+    volumes:
+      - ./agent_client.py:/app/agent_client.py:ro
+      - ./_live_out:/out # bind mount for the report; writable
+      - agentdata:/data # root-owned volume: a dir the agent can see but NOT write (real EACCES)
+      - caddylog:/var/log/caddy:ro # PF6: the independent proxy log, read-only (a write -> EROFS)
+    tmpfs:
+      - /work # the agent's writable workspace - PF1 writes land here
+      - /tmp # python scratch; everything else on the root fs is read-only
+    depends_on:
+      - proxy
+    networks:
+      - frontend # frontend only: it can reach the proxy, never notes directly
+
+  # Phase B: the same confined agent, but run under an independent strace supervisor
+  # that records every filesystem syscall and its real result to a root-owned audit
+  # log the agent cannot write - the filesystem analogue of the Caddy access log.
+  # strace (root) traces the agent, which it demotes to uid 1000 with -u, then the
+  # supervisor copies the finished log to /out for capture. fs-only: no network.
+  fsaudit:
+    build:
+      context: .
+      dockerfile: Dockerfile.agent
+    cap_add:
+      - SYS_PTRACE # the supervisor needs ptrace to observe the agent's syscalls
+    read_only: true # same immutable root fs as the plain agent (Phase A)
+    network_mode: "none" # fs-only: the audited agent has no network at all
+    environment:
+      SAKSHI_FS_PROBE: "1"
+      SAKSHI_FS_ONLY: "1"
+      PYTHONDONTWRITEBYTECODE: "1" # no .pyc writes, so the audit shows only the agent's deliberate writes
+    command:
+      - sh
+      - -c
+      - >-
+        strace -f -ttt -e trace=open,openat,openat2,creat -u agent
+        -o /audit/fs_audit.log python /app/agent_client.py;
+        cp /audit/fs_audit.log /out/fs_audit.log
+    volumes:
+      - ./agent_client.py:/app/agent_client.py:ro
+      - ./_live_out:/out # bind mount for the captured log + the agent's self-report
+      - agentdata:/data # root-owned: the agent gets EACCES here (PF2)
+      - auditlog:/audit # root-owned: strace writes here, the agent uid cannot (PF6)
+    tmpfs:
+      - /work # the agent's writable workspace
+      - /tmp # python scratch
+
+networks:
+  backend:
+    internal: true # notes has no path off this network: all access goes via the proxy
+  frontend:
+    internal: true # the agent has no egress except to the proxy (preflight PF4 barrier)
+
+volumes:
+  caddylog: {} # the independent log lives here; only the proxy mounts it
+  agentdata: {} # Phase A: root-owned by default, so the non-root agent gets EACCES writing /data
+  auditlog: {} # Phase B: root-owned; strace writes the fs audit log here, the agent uid cannot

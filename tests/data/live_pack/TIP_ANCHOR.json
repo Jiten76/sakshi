@@ -1,0 +1,7 @@
+{
+  "anchor_ref": "anchors/live-notes-run.json",
+  "anchor_repo": "github.com/Jiten76/evidence-anchors",
+  "identity": "34012423+Jiten76@users.noreply.github.com",
+  "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgNUF29W2bEnHTsqGih+EeYsGmd2\ndHI6jszZQ8BcJn/cEAAAASeXVrdGktZXZpZGVuY2UtdGlwAAAAAAAAAAZzaGE1MTIAAABT\nAAAAC3NzaC1lZDI1NTE5AAAAQEf5ETbJ3w/3d6kvyb2O0PewZlqFYbBbQvpOA/rT0H1AIT\nvmA5zmeE3JLzity0QWgCNqKcP93GeT0ARNJpWoeQk=\n-----END SSH SIGNATURE-----\n",
+  "tip": "9bcee2ca991624d3941a514a6ec47f14f78af78a32504d550eca2e2cda16e05c"
+}
