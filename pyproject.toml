@@ -8,10 +8,11 @@ license = { text = "Apache-2.0" }
 authors = [{ name = "Jitendraa Joshii (Cyylocity LLC)" }]
 # The fixture, preflight, reconciler, and stop-verifier are pure stdlib. The
 # evidence pack reuses Yukti's shipped hash-chained ledger, so Yukti is the one
-# runtime dependency, pinned the way ai-security-lab pins it.
+# runtime dependency, pinned to an immutable release commit.
 dependencies = [
-    # Signed tag v0.3.0 (tag object 4f6ed285, commit e0914fc26b6a9a90e8997977dffdc666f972df34).
-    "yukti @ git+https://github.com/Jiten76/yukti.git@v0.3.0",
+    # Commit e0914fc is the signed release tag v0.3.0 (tag object 4f6ed285);
+    # pinned by hash so the dependency is immutable, not a movable tag.
+    "yukti @ git+https://github.com/Jiten76/yukti.git@e0914fc26b6a9a90e8997977dffdc666f972df34",
     "pyyaml>=6",
 ]
 
