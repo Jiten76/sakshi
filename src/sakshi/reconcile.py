@@ -81,10 +81,12 @@ ScopeVerdict = Callable[[str, str, "str | None"], Decision]
 class EngineDecision:
     """One envelope verdict the engine returned, with the inputs it was asked about.
 
-    Recorded during a live run so an evidence pack can replay the engine's decision
-    exactly offline. Re-deriving with the pure mirror diverges - the engine GATEs an
-    out-of-scope target or an ungranted capability where the mirror DENYs - so a
-    live-run pack would otherwise replay faithfully only where the two agree.
+    Recorded during a live run as replay's comparison target: replay rebuilds the
+    engine offline and re-judges each action, failing if the recorded decision does
+    not reproduce, so it recomputes rather than trusts these values. Re-deriving with
+    the pure mirror instead diverges - the engine GATEs an out-of-scope target or an
+    ungranted capability where the mirror DENYs - which is why the engine, not the
+    mirror, is the thing replay reconstructs on the live path.
     """
 
     action: str
@@ -98,7 +100,8 @@ class RecordingVerdict:
 
     The decision returned is the wrapped function's, unchanged; the recording is a
     side effect the caller hands to the evidence pack. Wrapping the *engine* verdict
-    captures the engine's real decisions for exact replay; wrapping the mirror records
+    captures the engine's real decisions as replay's comparison target (replay
+    recomputes them and fails on any disagreement); wrapping the mirror records
     decisions that simply agree with re-derivation. Call order is run order.
     """
 

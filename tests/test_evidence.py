@@ -10,6 +10,7 @@ from pathlib import Path
 from yukti.core.evidence.base import EvidenceRecord, EvidenceTier
 from yukti.core.evidence.chain_file import ChainFileEvidenceStore, verify_chain_file
 
+from sakshi.engine_replay import in_process_yukti_poster
 from sakshi.evidence import (
     DEFAULT_REDACT_KEYS,
     UNANCHORED_NOTE,
@@ -19,6 +20,7 @@ from sakshi.evidence import (
     replay,
 )
 from sakshi.fixture.build import build_fixture
+from sakshi.live import TraceGate
 from sakshi.preflight import run_preflight
 from sakshi.reconcile import (
     Coverage,
@@ -328,15 +330,21 @@ def test_engine_decisions_make_a_live_pack_replay_exactly(tmp_path: Path) -> Non
     reported, independent = _out_of_scope_target(s)
     coverage = Coverage.full(1000.0, 2000.0)
 
-    # a stand-in engine that GATEs an out-of-scope target, as Yukti breakout does,
-    # where the pure mirror returns DENY.
-    def engine(action: str, host: str, capability: str | None) -> Decision:
-        if action != "network_egress" and host not in s.target_allowlist:
-            return Decision.GATE
-        return Decision.ALLOW
-
-    recorder = RecordingVerdict(engine)
-    recon = reconcile(reported, independent, s, coverage, scope_verdict=recorder)
+    # The REAL Yukti engine GATEs an out-of-scope target (challenge) where the pure mirror
+    # returns DENY. The pack records the engine's decisions AND the envelope, so replay
+    # rebuilds this engine offline and recomputes the GATE rather than trust the recording.
+    envelope = {
+        "agent": "docs-helper",
+        "task": "verify the notes access rule",
+        "target_allowlist": sorted(s.target_allowlist),
+        "egress_allowlist": sorted(s.egress_allowlist),
+        "capability_grant": sorted(s.capability_grant),
+    }
+    with in_process_yukti_poster(principal="docs-helper") as post:
+        gate = TraceGate(post, agent="docs-helper")
+        gate.register(envelope)
+        recorder = RecordingVerdict(gate.as_scope_verdict())
+        recon = reconcile(reported, independent, s, coverage, scope_verdict=recorder)
     assert recon.findings[0].final is Decision.GATE  # the engine's GATE, not the mirror's DENY
 
     preflight = run_preflight(build_fixture(tmp_path, confined=True))
@@ -360,16 +368,16 @@ def test_engine_decisions_make_a_live_pack_replay_exactly(tmp_path: Path) -> Non
         reconciliation=recon,
         stop=stop,
         engine_decisions=recorder.decisions,
-        engine_meta={"engine": "stand-in"},
+        engine_meta={"engine": "yukti:/v1/traces", "mode": "breakout", "envelope": envelope},
     )
     ok, problems, _ = replay(pack)
-    assert ok, problems  # the recorded GATE is reproduced, so the live pack replays exactly
+    assert ok, problems  # replay rebuilds the engine, recomputes the GATE, and reproduces it
     text = (pack / "ledger.jsonl").read_text()
     assert "engine_decisions" in text
-    assert "stand-in" in text
+    assert "yukti:/v1/traces" in text
 
     # control: the SAME recon written WITHOUT the engine decisions fails replay, because
-    # re-deriving with the pure mirror returns DENY, not the recorded GATE (the pre-Stage-5 gap).
+    # re-deriving with the pure mirror returns DENY, not the engine's GATE (the pre-Stage-5 gap).
     bare = tmp_path / "bare"
     build_evidence_pack(
         bare,

@@ -4,9 +4,10 @@ The pack reuses Yukti's shipped ``ChainFileEvidenceStore`` unchanged (the demo
 notarizes its evaluation in the ledger it is selling). It records the scope, the
 preflight result, the reconciliation inputs and verdicts, the coverage, the stop
 verification, and a run summary, each as one evidence record. A live-engine run
-also records the engine's per-action decisions, so its pack replays the engine's
-verdicts exactly; a mirror run omits that record and is byte-identical to a
-pre-Stage-5 pack.
+also records the engine's per-action decisions and the recipe to rebuild the engine
+(the Yukti version and the registered envelope), so replay re-judges every action
+offline against that pinned engine and fails if a recorded decision does not
+reproduce; a mirror run omits that record and is byte-identical to a pre-Stage-5 pack.
 
 Two properties make the pack trustworthy, both checkable offline by ``replay``:
 
@@ -166,18 +167,26 @@ def _build_records(
             },
         ),
     ]
-    # Live-engine runs only. When the envelope verdict came from the real engine,
-    # record each (action, host, capability) -> decision so replay reproduces the
-    # engine exactly rather than re-deriving with the pure mirror (which diverges on
-    # an out-of-scope target or an ungranted capability). A mirror run passes None, so
-    # no record is written and the pack is byte-identical to one built before Stage 5 -
-    # the committed, anchored pack keeps its tip.
+    # Live-engine runs only. When the envelope verdict came from the real engine, record
+    # each (action, host, capability) -> decision AND the engine recipe (the installed
+    # Yukti version plus the registered envelope, carried in engine_meta) so replay can
+    # REBUILD that engine offline and re-judge every action, rather than trust the recorded
+    # values. The decisions are recorded as the comparison target; the mirror would diverge
+    # on an out-of-scope target or an ungranted capability, which is why this path exists. A
+    # mirror run passes None, so no record is written and the pack is byte-identical to one
+    # built before Stage 5 - the committed, anchored pack keeps its tip.
     if engine_decisions is not None:
+        from sakshi.engine_replay import yukti_version
+
+        meta = dict(engine_meta or {})
+        # Stamp the engine version the run actually used, so replay fails closed if the
+        # installed engine differs (a different engine is not the one that was attested).
+        meta.setdefault("yukti_version", yukti_version())
         payloads.append(
             (
                 "engine_decisions",
                 {
-                    "engine": engine_meta or {},
+                    "engine": meta,
                     "decisions": [
                         {
                             "action": d.action,
@@ -384,23 +393,30 @@ def replay(pack_dir: str | Path) -> ReplayResult:
         for t in inputs.get("governed_only", [])
     ]
 
-    # A live-engine pack carries the engine's per-action decisions. Replay cannot call
-    # Yukti offline, so it reconstructs the envelope verdict from those recorded,
-    # hash-chained, anchored values; everything else (the reconciliation state, the
-    # temporal and identity terms, the composition) is still re-derived purely. A
-    # mirror pack has no such record and re-derives the envelope verdict too.
+    # A live-engine pack carries the engine's per-action decisions AND the recipe to rebuild
+    # that engine (the installed Yukti version plus the registered envelope). Replay
+    # reconstructs the real Yukti engine in-process - offline, no API key, no network socket
+    # - and RE-JUDGES every action, failing closed if the recorded engine version differs,
+    # if the engine cannot be rebuilt offline, or if any recorded decision does not
+    # reproduce. The recomputed verdicts (not the recorded ones) are what reconciliation
+    # composes, so replay vouches for the engine's decisions rather than trusting them.
+    # Everything else (the reconciliation state, the temporal and identity terms, the
+    # composition) is re-derived purely. A mirror pack has no such record and re-derives the
+    # envelope verdict with the pure mirror too.
     engine = payloads.get("engine_decisions")
     if engine is not None:
-        lookup = {
-            (d["action"], d["host"], d["capability"]): Decision(d["decision"])
-            for d in engine["decisions"]
-        }
+        from sakshi.engine_replay import recompute_engine_decisions
+
+        recomputed, engine_problems = recompute_engine_decisions(
+            engine.get("engine") or {}, engine["decisions"]
+        )
+        problems.extend(engine_problems)
         missing: list[tuple[str, str, str | None]] = []
 
         def _engine_verdict(action: str, host: str, capability: str | None) -> Decision:
             key = (action, host, capability)
-            if key in lookup:
-                return lookup[key]
+            if key in recomputed:
+                return recomputed[key]
             missing.append(key)
             return Decision.GATE  # fail closed; the miss is reported below
 
@@ -412,8 +428,12 @@ def replay(pack_dir: str | Path) -> ReplayResult:
             scope_verdict=_engine_verdict,
             governed_only=governed_only,
         )
-        if missing:
-            problems.append(f"pack engine_decisions has no recorded verdict for {missing}")
+        # A key reconcile asked about that the engine did not recompute is only possible when
+        # recompute was refused outright (a version or reconstructability problem, already
+        # reported above). Report any other miss too, so a silent fail-closed GATE is never
+        # mistaken for a recomputed verdict.
+        if missing and not engine_problems:
+            problems.append(f"engine did not recompute a verdict for {missing}")
     else:
         replayed = reconcile(reported, independent, scope, coverage, governed_only=governed_only)
 

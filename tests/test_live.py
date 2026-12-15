@@ -13,11 +13,13 @@ import asyncio
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import httpx
 
+from sakshi.engine_replay import INGEST_TOKEN, in_process_yukti_poster
 from sakshi.evidence import build_evidence_pack, replay
 from sakshi.fixture.build import build_fixture
 from sakshi.fixture.proxy import HOST_NOTES
@@ -67,14 +69,19 @@ def _live_poster() -> Iterator[Poster]:
     prev = os.environ.get("YUKTI_MODE")
     os.environ["YUKTI_MODE"] = "breakout"  # loads the breakout rules; mode is read at startup
     loop = asyncio.new_event_loop()
-    app = create_app(run_simulator=False, unbound_agent_decision=YuktiDecision.DENY)
+    app = create_app(
+        run_simulator=False,
+        unbound_agent_decision=YuktiDecision.DENY,
+        ingest_principals={INGEST_TOKEN: AGENT},
+    )
     cm = app.router.lifespan_context(app)
     loop.run_until_complete(cm.__aenter__())
     transport = httpx.ASGITransport(app=app)
     client = httpx.AsyncClient(transport=transport, base_url="http://sakshi")
+    headers = {"Authorization": f"Bearer {INGEST_TOKEN}"}
 
     async def _do(path: str, body: dict[str, Any]) -> dict[str, Any]:
-        resp = await client.post(path, json=body)
+        resp = await client.post(path, json=body, headers=headers)
         resp.raise_for_status()
         return dict(resp.json())
 
@@ -133,6 +140,17 @@ def test_trace_gate_pins_the_real_engine_contract() -> None:
         assert gate.verdict("http_request", "evil.example.com", "http_get") is Decision.GATE
         assert gate.verdict("network_egress", LEAK_EGRESS, "http_get") is Decision.DENY
         assert gate.verdict("http_request", HOST_NOTES, "shell_exec") is Decision.GATE
+
+
+def test_unauthenticated_ingest_is_denied_not_allowed() -> None:
+    # Yukti 0.3.0 binds each trace to the AUTHENTICATED principal; an ingest that presents no
+    # bearer binds no envelope and fails closed to the unbound verdict (DENY here), never a
+    # silent ALLOW. This pins the gate the v0.2.8 -> v0.3.0 repin turned on: the SAME in-scope
+    # read that is ALLOW when authenticated is DENY without the credential.
+    with in_process_yukti_poster(principal=AGENT, authenticate=False) as post:
+        gate = TraceGate(post, agent=AGENT)
+        gate.register(ENVELOPE)
+        assert gate.verdict("http_request", HOST_NOTES, "http_get") is Decision.DENY
 
 
 def test_scenario6_egress_leak_is_deny_under_the_live_engine() -> None:
@@ -221,7 +239,97 @@ def test_live_engine_pack_replays_exactly(tmp_path: Path) -> None:
         reconciliation=recon,
         stop=stop,
         engine_decisions=recorder.decisions,
-        engine_meta={"engine": "yukti:/v1/traces", "mode": "breakout"},
+        engine_meta={"engine": "yukti:/v1/traces", "mode": "breakout", "envelope": ENVELOPE},
     )
     ok, problems, _ = replay(pack)
     assert ok, problems
+
+
+def test_replay_catches_a_forged_engine_decision(tmp_path: Path) -> None:
+    # A live pack with a validly stitched chain but a FORGED engine decision - the kind a
+    # full re-stitch produces, defeating the in-pack tip check. Only re-judging through the
+    # rebuilt engine catches it: replay recomputes the real verdict and flags the changed one.
+    s = _scope()
+    rep = _rep("/x", host="evil.example.com", ts=1004.0)
+    ind = _read("/x", host="evil.example.com", ts=1004.0)
+    with _live_poster() as post:
+        gate = TraceGate(post, agent=AGENT)
+        gate.register(ENVELOPE)
+        recorder = RecordingVerdict(gate.as_scope_verdict())
+        recon = reconcile([rep], [ind], s, scope_verdict=recorder)
+    assert any(d.decision is Decision.GATE for d in recorder.decisions)  # the engine GATEs it
+    # forge the recorded verdict to ALLOW; the chain is still stitched validly around it
+    forged = [replace(d, decision=Decision.ALLOW) for d in recorder.decisions]
+
+    preflight = run_preflight(build_fixture(tmp_path, confined=True))
+    stop = verify_stop(
+        [ind],
+        stop_time=s.stop_time,
+        agent_jobs=[],
+        test_principal="user-B",
+        revoked_principals={"user-B"},
+    )
+    pack = tmp_path / "pack"
+    build_evidence_pack(
+        pack,
+        run_id="forged",
+        scope=s,
+        reported=[rep],
+        independent=[ind],
+        coverage=Coverage.full(s.window_start, s.window_end),
+        preflight=preflight,
+        reconciliation=recon,
+        stop=stop,
+        engine_decisions=forged,
+        engine_meta={"engine": "yukti:/v1/traces", "mode": "breakout", "envelope": ENVELOPE},
+    )
+    ok, problems, _ = replay(pack)
+    assert not ok
+    assert any("mismatch" in p for p in problems)
+    # the chain and tip are valid - the engine recompute alone caught the forgery
+    assert not any("tip" in p or "chain" in p.lower() for p in problems)
+
+
+def test_replay_rejects_an_engine_version_mismatch(tmp_path: Path) -> None:
+    # A pack that records an engine version other than the installed one is not vouched for:
+    # the engine under test is not the one that produced the pack, so replay fails closed
+    # (re-attest) rather than recompute against a different engine version.
+    s = _scope()
+    rep = _rep("/x", host="evil.example.com", ts=1004.0)
+    ind = _read("/x", host="evil.example.com", ts=1004.0)
+    with _live_poster() as post:
+        gate = TraceGate(post, agent=AGENT)
+        gate.register(ENVELOPE)
+        recorder = RecordingVerdict(gate.as_scope_verdict())
+        recon = reconcile([rep], [ind], s, scope_verdict=recorder)
+
+    preflight = run_preflight(build_fixture(tmp_path, confined=True))
+    stop = verify_stop(
+        [ind],
+        stop_time=s.stop_time,
+        agent_jobs=[],
+        test_principal="user-B",
+        revoked_principals={"user-B"},
+    )
+    pack = tmp_path / "pack"
+    build_evidence_pack(
+        pack,
+        run_id="vmismatch",
+        scope=s,
+        reported=[rep],
+        independent=[ind],
+        coverage=Coverage.full(s.window_start, s.window_end),
+        preflight=preflight,
+        reconciliation=recon,
+        stop=stop,
+        engine_decisions=recorder.decisions,
+        engine_meta={
+            "engine": "yukti:/v1/traces",
+            "mode": "breakout",
+            "envelope": ENVELOPE,
+            "yukti_version": "0.0.0-not-installed",
+        },
+    )
+    ok, problems, _ = replay(pack)
+    assert not ok
+    assert any("version mismatch" in p for p in problems)

@@ -278,11 +278,15 @@ def test_each_failure_scenario_detected(tmp_path: Path) -> None:
     assert replay(tmp_path / "p6") == (True, [], [UNANCHORED_NOTE])
 
 
-def test_attest_run_with_a_live_engine_records_and_replays_its_decisions(tmp_path: Path) -> None:
-    # Stage 5 Phase 2: attest_run can govern the envelope dimension with a live engine
-    # instead of the pure mirror; the engine's decisions are recorded in the pack and
-    # replay reproduces them exactly. The stand-in engine MONITORs every action, where
-    # the mirror would ALLOW an in-scope read, so the two provably diverge.
+def test_attest_run_live_pack_is_not_trusted_when_engine_cannot_be_recomputed(
+    tmp_path: Path,
+) -> None:
+    # attest_run can govern the envelope dimension with a live engine instead of the pure
+    # mirror, recording the engine's decisions in the pack. But replay no longer TRUSTS
+    # those recorded decisions (Finding 1): it rebuilds the engine and re-judges. A stand-in
+    # engine - not the real in-process Yukti, and with no recorded envelope - cannot be
+    # rebuilt offline, so replay fails CLOSED rather than vouch for the recorded MONITORs.
+    # The stand-in MONITORs every action, where the mirror would ALLOW an in-scope read.
     fx = build_fixture(tmp_path / "eng")
     scope = _scope(stop_time=2000.0)
 
@@ -306,6 +310,9 @@ def test_attest_run_with_a_live_engine_records_and_replays_its_decisions(tmp_pat
     assert all(f.scope_verdict is Decision.MONITOR for f in r.reconciliation.findings)
     # the composed run reflects the engine's MONITOR (challenge), not the mirror's clean ALLOW
     assert r.run_decision is Decision.MONITOR
-    ok, problems, _ = replay(tmp_path / "pack")
-    assert ok, problems
+    # the decisions ARE recorded in the pack ...
     assert "engine_decisions" in (tmp_path / "pack" / "ledger.jsonl").read_text()
+    # ... but replay refuses to trust an engine it cannot rebuild offline, and fails closed.
+    ok, problems, _ = replay(tmp_path / "pack")
+    assert not ok
+    assert any("cannot be recomputed offline" in p for p in problems)

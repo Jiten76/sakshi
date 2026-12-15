@@ -43,9 +43,9 @@ def _resolve_sakshi(dotted: str) -> Path | None:
     return init if init.exists() else None
 
 
-def _collect_decision_path_imports() -> set[str]:
+def _collect_imports(entry: list[str]) -> set[str]:
     seen: set[Path] = set()
-    stack: list[Path] = [SRC / f for f in DECISION_ENTRY]
+    stack: list[Path] = [SRC / f for f in entry]
     all_mods: set[str] = set()
     while stack:
         f = stack.pop()
@@ -62,6 +62,20 @@ def _collect_decision_path_imports() -> set[str]:
 
 
 def test_no_llm_in_decision_path() -> None:
-    mods = _collect_decision_path_imports()
+    mods = _collect_imports(DECISION_ENTRY)
     bad = sorted(m for m in mods if any(m == b or m.startswith(b + ".") for b in BANNED))
     assert bad == [], f"decision path imports a banned module: {bad}"
+
+
+# The replay path rebuilds the real Yukti engine in-process to RECOMPUTE a live pack's
+# verdicts, so - unlike the pure decision path - it does import httpx, but only as the
+# in-process ASGI transport (no socket is opened). What it must never pull into Sakshi's
+# own modules is an LLM SDK or a real-socket network client; this pins that, httpx aside.
+REPLAY_ENTRY = ["evidence.py", "engine_replay.py"]
+REPLAY_BANNED = BANNED - {"httpx"}
+
+
+def test_no_llm_or_real_network_client_in_replay_path() -> None:
+    mods = _collect_imports(REPLAY_ENTRY)
+    bad = sorted(m for m in mods if any(m == b or m.startswith(b + ".") for b in REPLAY_BANNED))
+    assert bad == [], f"replay path imports a banned module: {bad}"

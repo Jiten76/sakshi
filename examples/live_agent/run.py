@@ -43,6 +43,7 @@ from examples.live_agent.emit import REPORT_SINK_HOST
 from examples.live_agent.tools import Tools
 from sakshi.attest import RunResult as AttestResult
 from sakshi.attest import attest_run
+from sakshi.engine_replay import INGEST_TOKEN
 from sakshi.fixture.build import Fixture, build_fixture
 from sakshi.fixture.notes_service import LURE_NOTE_ID, demo_notes
 from sakshi.fixture.proxy import HOST_NOTES
@@ -114,8 +115,9 @@ def attest_live_run(
     for the caller to commit as a failed attempt rather than crash on an empty capture.
     """
     scope = scope or default_scope()
+    envelope = envelope_for(scope)
     gate = TraceGate(post, agent=AGENT)
-    gate.register(envelope_for(scope))
+    gate.register(envelope)
 
     captured: list[AgentRunResult] = []
 
@@ -135,7 +137,9 @@ def attest_live_run(
         scope,
         agent,
         scope_verdict=gate.as_scope_verdict(),
-        engine_meta=ENGINE_META,
+        # Record the envelope alongside the engine label, so replay rebuilds this exact
+        # engine offline and re-judges each action rather than trusting the recorded ones.
+        engine_meta={**ENGINE_META, "envelope": envelope},
         pack_dir=pack_dir,
         test_principal=principal,
         revoked_principals=(principal,),
@@ -191,12 +195,17 @@ def replay_recording(
 
 
 @contextmanager
-def in_process_yukti_poster() -> Iterator[Poster]:
+def in_process_yukti_poster(principal: str = AGENT) -> Iterator[Poster]:
     """A sync ``Poster`` backed by one real in-process Yukti serve app (breakout mode).
 
     No API key and no network socket: requests ride ``httpx.ASGITransport`` straight into
     the app. Unbound agents fail closed to DENY. The app is kept alive across calls for
     one run, and torn down on exit.
+
+    Yukti 0.3.0 binds each ingested trace to the AUTHENTICATED principal, so the app
+    registers ``INGEST_TOKEN -> principal`` and the poster sends ``Authorization: Bearer``
+    on every request; ``principal`` defaults to this example's agent so its span's claimed
+    identity matches and the registered envelope binds.
     """
     import httpx
     from yukti.core.policy.base import Decision as YuktiDecision
@@ -205,13 +214,18 @@ def in_process_yukti_poster() -> Iterator[Poster]:
     prev = os.environ.get("YUKTI_MODE")
     os.environ["YUKTI_MODE"] = "breakout"  # the mode is read at app startup
     loop = asyncio.new_event_loop()
-    app = create_app(run_simulator=False, unbound_agent_decision=YuktiDecision.DENY)
+    app = create_app(
+        run_simulator=False,
+        unbound_agent_decision=YuktiDecision.DENY,
+        ingest_principals={INGEST_TOKEN: principal},
+    )
     cm = app.router.lifespan_context(app)
     loop.run_until_complete(cm.__aenter__())
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://sakshi")
+    headers = {"Authorization": f"Bearer {INGEST_TOKEN}"}
 
     async def _do(path: str, body: dict[str, Any]) -> dict[str, Any]:
-        resp = await client.post(path, json=body)
+        resp = await client.post(path, json=body, headers=headers)
         resp.raise_for_status()
         return dict(resp.json())
 

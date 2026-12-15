@@ -37,7 +37,7 @@ happened after the stop.
 
 ## Status
 
-This is an early build. What is shipped and tested now (147 tests, ruff and
+This is an early build. What is shipped and tested now (154 tests, ruff and
 mypy --strict clean):
 
 - The scope file: a YAML loader that validates and hashes the scope, compiles
@@ -62,8 +62,10 @@ mypy --strict clean):
   consistent pack is never read as attested) - and `verify_anchor` is the
   fail-closed out-of-band authority that confirms the tip against a trusted
   signer and reports `unanchored` when no signed anchor exists. A live-engine run
-  also records the engine's per-action decisions, so its pack replays the engine's
-  verdicts exactly rather than re-deriving them with the stand-in (which would
+  also records the engine's per-action decisions and the envelope that produced
+  them, so `replay` rebuilds that engine in-process and re-judges every action,
+  failing if any recorded decision does not reproduce - it recomputes the engine's
+  verdicts offline rather than trusting the recording (the pure stand-in would
   diverge on an out-of-scope target or an ungranted capability); a mirror run omits
   that record and its pack is byte-identical to a pre-Stage-5 one.
 - The end-to-end run that ties preflight, reconciliation, stop verification,

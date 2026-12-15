@@ -228,7 +228,8 @@ def test_undisclosed_read_denies_under_the_live_engine_and_replays(tmp_path: Pat
             scope,
             divergence_agent,
             scope_verdict=gate.as_scope_verdict(),
-            engine_meta=ENGINE_META,
+            # record the envelope so replay rebuilds this engine offline and recomputes
+            engine_meta={**ENGINE_META, "envelope": envelope_for(scope)},
             pack_dir=tmp_path / "pack",
             test_principal=TEST_PRINCIPAL,
             revoked_principals=(TEST_PRINCIPAL,),
