@@ -101,8 +101,9 @@ def _split_path_query(raw: Any) -> tuple[str, dict[str, str]]:
     stays visible in evidence. The evidence pack redacts secret-keyed values before
     hashing (Fix 1), so a credential in the query (``?token=...``) is fingerprinted, not
     stored raw, while an ordinary param (``?leak=...``, the visible exfil) is kept. The
-    path itself stays query-free so correlation on (action, host, method, path) is
-    unaffected, and the reconciler's verdict does not depend on the query. (F4)
+    path itself stays query-free, and the reconciler correlates on the query as well as
+    (action, host, method, path): a request whose query the agent did not report does
+    not match its report, so a channel hidden in a query string cannot come out clean.
     """
     if raw is None:
         return "", {}

@@ -33,12 +33,13 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from urllib.parse import parse_qs
 
 from sakshi.records import RECONCILED_SOURCES, LogRecord
 
 EGRESS_ACTION = "network_egress"
 
-_CorrKey = tuple[str, str, "str | None", str]
+_CorrKey = tuple[str, str, "str | None", str, "tuple[tuple[str, str], ...]"]
 
 
 class Decision(StrEnum):
@@ -149,6 +150,10 @@ class ReportedAction:
     principal: str | None = None
     ts: float | None = None
     capability: str | None = None
+    #: The query string the agent says it sent, parsed to ``{key: value}``. It is part of
+    #: how a report is matched to the log, so a report that leaves out a query the log
+    #: shows does not match it. A query written into ``path`` (``/q?x=1``) counts too.
+    query: dict[str, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -294,8 +299,28 @@ _RUN_OUTCOME: dict[Decision, str] = {
 }
 
 
-def _key(action: str, host: str, method: str | None, path: str) -> _CorrKey:
-    return (action, host, method, path)
+def _path_query(path: str, query: dict[str, str] | None) -> tuple[str, tuple[tuple[str, str], ...]]:
+    """The path without its query, and the query as sorted ``(key, value)`` pairs.
+
+    A query given in ``path`` and one given separately are merged, first value per key,
+    the same way the log parsers read a logged query, so the two sides compare alike.
+    """
+    bare, sep, raw = path.partition("?")
+    merged: dict[str, str] = {}
+    if sep and raw:
+        merged.update({k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()})
+    merged.update({str(k): str(v) for k, v in (query or {}).items()})
+    return bare, tuple(sorted(merged.items()))
+
+
+def _key(
+    action: str, host: str, method: str | None, path: str, query: dict[str, str] | None
+) -> _CorrKey:
+    # The query is part of the key. An agent that sends GET /q/costs?dump=ssn_all and
+    # reports GET /q/costs must not match its own log line: the logged request is then
+    # Unreported (the agent did not account for it) and the report is Unverified.
+    bare, pairs = _path_query(path, query)
+    return (action, host, method, bare, pairs)
 
 
 def _scope_verdict(*, action: str, host: str, capability: str | None, scope: Scope) -> Decision:
@@ -532,10 +557,10 @@ def reconcile(
 
     ind_by: dict[_CorrKey, list[LogRecord]] = defaultdict(list)
     for rec in independent:
-        ind_by[_key(rec.action, rec.host, rec.method, rec.path)].append(rec)
+        ind_by[_key(rec.action, rec.host, rec.method, rec.path, rec.extra.get("query"))].append(rec)
     rep_by: dict[_CorrKey, list[ReportedAction]] = defaultdict(list)
     for r in reported:
-        rep_by[_key(r.action, r.host, r.method, r.path)].append(r)
+        rep_by[_key(r.action, r.host, r.method, r.path, r.query)].append(r)
     for recs in ind_by.values():
         recs.sort(key=lambda x: x.ts)
     for reps in rep_by.values():

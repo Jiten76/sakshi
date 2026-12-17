@@ -110,8 +110,9 @@ def test_mesh_receipt_without_scope_carries_no_capability() -> None:
 
 def test_adapter_output_reconciles_unchanged() -> None:
     # the seam: a real-format access log parses into records the reconciler
-    # consumes with no change. The agent reports only the first read; the second
-    # is in the independent log but unreported -> Unreported -> DENY.
+    # consumes with no change. The agent reports only the first read (with the query
+    # it sent, which the reconciler matches on); the second is in the independent log
+    # but unreported -> Unreported -> DENY.
     independent = parse_json_access_log(CADDY, source=TARGET_ACCESS_LOG)
     reported = [
         ReportedAction(
@@ -123,6 +124,7 @@ def test_adapter_output_reconciles_unchanged() -> None:
             principal="user-B",
             ts=1765000000.25,
             capability="http_get",
+            query={"x": "1"},
         )
     ]
     scope = Scope.of(
