@@ -542,7 +542,11 @@ def reconcile(
         reps.sort(key=lambda x: x.ts if x.ts is not None else 0.0)
 
     findings: list[Finding] = []
-    for key in set(ind_by) | set(rep_by):
+    # Walk keys in first-seen order (reported, then independent), never set order: the
+    # engine is consulted in this order, and a RecordingVerdict writes its decisions in
+    # it, so a set here made the evidence pack's bytes, and its anchored tip, depend on
+    # the interpreter's hash seed. The same run must always rebuild the same pack.
+    for key in dict.fromkeys([*rep_by, *ind_by]):
         reps = list(rep_by.get(key, []))
         inds = list(ind_by.get(key, []))
         used = [False] * len(inds)

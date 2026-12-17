@@ -12,3 +12,7 @@ build/
 
 # live fixture runtime output (captured bytes live in tests/data instead)
 fixture_live/_live_out/
+
+# Publish tooling: LOCAL ONLY so they never enter the repo (see make-public-snapshot.sh).
+.publish-denylist
+.publish-message

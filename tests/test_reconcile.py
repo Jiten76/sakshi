@@ -379,3 +379,42 @@ def test_capability_axis_is_none_when_neither_side_asserts_one() -> None:
     assert finding.state is ReconState.UNREPORTED
     assert finding.capability is None
     assert finding.capability_source is None
+
+
+_ORDER_PROBE = """
+from sakshi.reconcile import Coverage, Decision, RecordingVerdict, ReportedAction, Scope, reconcile
+from sakshi.records import TARGET_ACCESS_LOG, LogRecord
+hosts = [f"h{i}.app.internal" for i in range(12)]
+s = Scope.of(target_allowlist=hosts, egress_allowlist=[], capability_grant=["file_read"],
+             window_start=1000.0, window_end=2000.0, stop_time=2000.0)
+rep = [ReportedAction(action="http_request", host=h, path="/p", method="GET", status="200",
+       principal="u", ts=1010.0 + i, capability="file_read") for i, h in enumerate(hosts)]
+ind = [LogRecord(source=TARGET_ACCESS_LOG, ts=1010.0 + i, action="http_request", method="GET",
+       path="/p", host=h, status="200", principal="u") for i, h in enumerate(hosts)]
+rec = RecordingVerdict(lambda a, h, c: Decision.ALLOW)
+reconcile(rep, ind, s, Coverage.full(1000.0, 2000.0), scope_verdict=rec)
+print(",".join(d.host for d in rec.decisions))
+"""
+
+
+def test_engine_is_consulted_in_run_order_whatever_the_hash_seed() -> None:
+    # The order the engine is consulted is the order a RecordingVerdict writes into the
+    # evidence pack, so it fixes the pack's bytes and its anchored tip. It must follow the
+    # run, not set iteration, or the same run rebuilds a different tip per interpreter.
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    expected = ",".join(f"h{i}.app.internal" for i in range(12))
+    for seed in ("0", "1", "2", "3"):
+        env = {**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": src}
+        out = subprocess.run(
+            [sys.executable, "-c", _ORDER_PROBE],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        assert out == expected, (seed, out)
