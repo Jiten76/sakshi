@@ -68,11 +68,10 @@ def test_no_llm_in_decision_path() -> None:
 
 
 # The replay path rebuilds the real Yukti engine in-process to RECOMPUTE a live pack's
-# verdicts, so - unlike the pure decision path - it does import httpx, but only as the
-# in-process ASGI transport (no socket is opened). What it must never pull into Sakshi's
-# own modules is an LLM SDK or a real-socket network client; this pins that, httpx aside.
+# verdicts. It reaches that engine by a direct ASGI call (engine_replay.asgi_post), so it
+# imports no network client either: the same banned list applies, httpx included.
 REPLAY_ENTRY = ["evidence.py", "engine_replay.py"]
-REPLAY_BANNED = BANNED - {"httpx"}
+REPLAY_BANNED = BANNED
 
 
 def test_no_llm_or_real_network_client_in_replay_path() -> None:

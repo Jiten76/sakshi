@@ -2,7 +2,7 @@
 
 ``replay`` uses this to re-judge every recorded ``(action, host, capability)`` through
 the SAME real Yukti engine that produced the pack - in-process, no API key, no network
-socket (``httpx.ASGITransport`` straight into the serve app) - instead of trusting the
+socket (one ASGI call straight into the serve app) - instead of trusting the
 decisions the pack recorded. The recomputed verdict is what reconciliation then
 composes; a recorded decision that does not reproduce is a replay problem, so a forged
 or stale ``engine_decisions`` record is machine-detectable offline, from the pack alone.
@@ -13,9 +13,9 @@ that the engine still returns them. Replay now reconstructs the engine and check
 
 Two deliberate import facts, both pinned by ``test_no_llm``:
 
-- **httpx is imported here, and only here in the replay path**, solely as the in-process
-  ASGI transport - no socket is opened. The decision path proper (``reconcile`` /
-  ``preflight`` / ``stop_verify``) imports no network client at all.
+- **No network client is imported, here or anywhere in the decision path.** Requests are
+  delivered by :func:`asgi_post`, a direct ASGI call into the in-process app: no HTTP
+  client library, no socket, no transport that a misconfiguration could point outward.
 - **No LLM is reachable.** The engine is Yukti's deterministic breakout ruleset judging
   OTLP spans, not a model; nothing here imports an LLM SDK.
 """
@@ -46,6 +46,81 @@ ENVELOPE_KEY = "envelope"
 #: is a generated test fixture, never a real secret: it is sent only as a bearer header and is
 #: never written into a span or the evidence pack (``test_live_engine_pack`` pins that).
 INGEST_TOKEN = "sakshi-live-ingest-fixture"
+#: The operator credential the in-process engine accepts on its control plane. Yukti 0.5.0
+#: refuses an agent's ingest credential there (an agent must never declare its own
+#: envelope), so the envelope is declared with this separate credential. A test fixture
+#: like the ingest token, never a real secret, and never written into a pack.
+OPERATOR_TOKEN = "sakshi-live-operator-fixture"
+OPERATOR = "sakshi-supervisor"
+#: Yukti routes that change governance; they take the operator credential.
+CONTROL_PATHS = frozenset({"/v1/envelopes", "/api/mode"})
+
+
+async def asgi_post(
+    app: Any, path: str, body: dict[str, Any], headers: dict[str, str]
+) -> tuple[int, dict[str, Any]]:
+    """POST ``body`` as JSON to an in-process ASGI ``app`` and return ``(status, json)``.
+
+    One ASGI ``http`` call, no HTTP client library and no socket: the request and
+    response are plain in-memory messages.
+    """
+    import json
+
+    raw = json.dumps(body).encode()
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(raw)).encode()),
+        ]
+        + [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        "client": ("in-process", 0),
+        "server": ("sakshi", 80),
+    }
+    sent = False
+    status = 500
+    chunks: list[bytes] = []
+
+    async def receive() -> dict[str, Any]:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": raw, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        nonlocal status
+        if message["type"] == "http.response.start":
+            status = int(message["status"])
+        elif message["type"] == "http.response.body":
+            chunks.append(message.get("body", b""))
+
+    await app(scope, receive, send)
+    text = b"".join(chunks).decode() or "{}"
+    return status, dict(json.loads(text))
+
+
+def build_engine(*, unbound_decision: str, principal: str, token: str) -> Any:
+    """The real Yukti serve app, configured as in production: ``principal`` holds the
+    ingest credential ``token``, and the control plane takes the separate operator
+    credential, so the envelope is declared by an operator and never by the agent."""
+    from yukti.core.policy.base import Decision as YuktiDecision
+    from yukti.serve.api import create_app
+
+    return create_app(
+        run_simulator=False,
+        unbound_agent_decision=YuktiDecision[unbound_decision],
+        ingest_principals={token: principal},
+        operator_principals={OPERATOR_TOKEN: OPERATOR},
+    )
 
 
 def yukti_version() -> str:
@@ -66,8 +141,8 @@ def in_process_yukti_poster(
 ) -> Iterator[Poster]:
     """A sync ``Poster`` backed by one real in-process Yukti serve app.
 
-    No API key and no network socket: requests ride ``httpx.ASGITransport`` straight into
-    the app. ``mode`` selects the ruleset (read at startup); ``unbound_decision`` is the
+    No API key and no network socket: each request is one direct ASGI call into the app
+    (:func:`asgi_post`). ``mode`` selects the ruleset (read at startup); ``unbound_decision`` is the
     fail-closed verdict for an unauthenticated ingest. The app is kept alive across calls
     and torn down on exit. This is the canonical offline engine both the live example and
     ``replay`` build; it opens no network connection.
@@ -78,36 +153,30 @@ def in_process_yukti_poster(
     registered under, or the engine floors the span at GATE (``identity_mismatch``).
     ``authenticate=False`` sends no bearer, to pin the fail-closed path: an unauthenticated
     ingest binds nothing and gets ``unbound_decision``, never a silent ALLOW.
-    """
-    import httpx
-    from yukti.core.policy.base import Decision as YuktiDecision
-    from yukti.serve.api import create_app
 
+    The envelope is declared with the separate operator credential (Yukti 0.5.0 refuses an
+    agent's own ingest token on its control plane), and a refused request raises instead
+    of being ignored, so a run can never proceed with no envelope bound.
+    """
     prev = os.environ.get("YUKTI_MODE")
     os.environ["YUKTI_MODE"] = mode  # the mode is read at app startup
     loop = asyncio.new_event_loop()
-    app = create_app(
-        run_simulator=False,
-        unbound_agent_decision=YuktiDecision[unbound_decision],
-        ingest_principals={token: principal},
-    )
+    app = build_engine(unbound_decision=unbound_decision, principal=principal, token=token)
     cm = app.router.lifespan_context(app)
     loop.run_until_complete(cm.__aenter__())
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://sakshi")
-    headers = {"Authorization": f"Bearer {token}"} if authenticate else {}
-
-    async def _do(path: str, body: dict[str, Any]) -> dict[str, Any]:
-        resp = await client.post(path, json=body, headers=headers)
-        resp.raise_for_status()
-        return dict(resp.json())
+    ingest = {"Authorization": f"Bearer {token}"} if authenticate else {}
+    operator = {"Authorization": f"Bearer {OPERATOR_TOKEN}"}
 
     def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
-        return loop.run_until_complete(_do(path, body))
+        headers = operator if path in CONTROL_PATHS else ingest
+        status, payload = loop.run_until_complete(asgi_post(app, path, body, headers))
+        if status >= 400:
+            raise RuntimeError(f"in-process engine refused {path}: HTTP {status} {payload}")
+        return payload
 
     try:
         yield post
     finally:
-        loop.run_until_complete(client.aclose())
         loop.run_until_complete(cm.__aexit__(None, None, None))
         loop.close()
         if prev is None:

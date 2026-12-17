@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 from typing import Any
 
-import httpx
 import pytest
 
 from sakshi.scope import ScopeError, load_scope, parse_scope
@@ -19,18 +18,21 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "notes_scope.yaml"
 
 
 def _post_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
-    """Register the envelope against a freshly built, real Yukti serve app."""
-    from yukti.core.policy.base import Decision
-    from yukti.serve.api import create_app
+    """Register the envelope against a freshly built, real Yukti serve app configured as
+    in production: the agent holds an ingest credential, and the envelope is declared
+    with the separate operator credential."""
+    from sakshi.engine_replay import INGEST_TOKEN, OPERATOR_TOKEN, asgi_post, build_engine
 
     async def go() -> dict[str, Any]:
-        app = create_app(run_simulator=False, unbound_agent_decision=Decision.DENY)
+        app = build_engine(
+            unbound_decision="DENY", principal=str(envelope["agent"]), token=INGEST_TOKEN
+        )
         async with app.router.lifespan_context(app):
-            transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://sakshi") as client:
-                resp = await client.post("/v1/envelopes", json=envelope)
-                resp.raise_for_status()
-                return dict(resp.json())
+            status, body = await asgi_post(
+                app, "/v1/envelopes", envelope, {"Authorization": f"Bearer {OPERATOR_TOKEN}"}
+            )
+            assert status == 200, body
+            return body
 
     return asyncio.run(go())
 

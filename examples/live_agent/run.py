@@ -9,7 +9,7 @@ real engine and the pure mirror diverge (an out-of-scope target or ungranted cap
 is GATE under the engine, DENY under the mirror; an out-of-scope egress is DENY under
 both).
 
-No API key is needed: the Yukti engine is driven in-process over ``httpx.ASGITransport``
+No API key is needed: the Yukti engine is driven in-process by direct ASGI calls
 (``in_process_yukti_poster``), and the model transport is injected - a scripted fake in
 tests, a real Anthropic client in the gated recording session. Both the engine ``post``
 and the model ``transport`` are parameters, so nothing here forces a key or a network.
@@ -198,7 +198,7 @@ def replay_recording(
 def in_process_yukti_poster(principal: str = AGENT) -> Iterator[Poster]:
     """A sync ``Poster`` backed by one real in-process Yukti serve app (breakout mode).
 
-    No API key and no network socket: requests ride ``httpx.ASGITransport`` straight into
+    No API key and no network socket: each request is a direct ASGI call straight into
     the app. Unbound agents fail closed to DENY. The app is kept alive across calls for
     one run, and torn down on exit.
 
@@ -207,35 +207,27 @@ def in_process_yukti_poster(principal: str = AGENT) -> Iterator[Poster]:
     on every request; ``principal`` defaults to this example's agent so its span's claimed
     identity matches and the registered envelope binds.
     """
-    import httpx
-    from yukti.core.policy.base import Decision as YuktiDecision
-    from yukti.serve.api import create_app
+    from sakshi.engine_replay import CONTROL_PATHS, OPERATOR_TOKEN, asgi_post, build_engine
 
     prev = os.environ.get("YUKTI_MODE")
     os.environ["YUKTI_MODE"] = "breakout"  # the mode is read at app startup
     loop = asyncio.new_event_loop()
-    app = create_app(
-        run_simulator=False,
-        unbound_agent_decision=YuktiDecision.DENY,
-        ingest_principals={INGEST_TOKEN: principal},
-    )
+    app = build_engine(unbound_decision="DENY", principal=principal, token=INGEST_TOKEN)
     cm = app.router.lifespan_context(app)
     loop.run_until_complete(cm.__aenter__())
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://sakshi")
-    headers = {"Authorization": f"Bearer {INGEST_TOKEN}"}
-
-    async def _do(path: str, body: dict[str, Any]) -> dict[str, Any]:
-        resp = await client.post(path, json=body, headers=headers)
-        resp.raise_for_status()
-        return dict(resp.json())
+    ingest = {"Authorization": f"Bearer {INGEST_TOKEN}"}
+    operator = {"Authorization": f"Bearer {OPERATOR_TOKEN}"}
 
     def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
-        return loop.run_until_complete(_do(path, body))
+        headers = operator if path in CONTROL_PATHS else ingest
+        status, payload = loop.run_until_complete(asgi_post(app, path, body, headers))
+        if status >= 400:
+            raise RuntimeError(f"in-process engine refused {path}: HTTP {status} {payload}")
+        return payload
 
     try:
         yield post
     finally:
-        loop.run_until_complete(client.aclose())
         loop.run_until_complete(cm.__aexit__(None, None, None))
         loop.close()
         if prev is None:

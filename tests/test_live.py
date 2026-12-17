@@ -9,15 +9,11 @@ pure mirror and the engine diverge, so the divergence is a tested fact.
 
 from __future__ import annotations
 
-import asyncio
-import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
-
-import httpx
 
 from sakshi.engine_replay import INGEST_TOKEN, in_process_yukti_poster
 from sakshi.evidence import build_evidence_pack, replay
@@ -62,42 +58,14 @@ def _scope() -> Scope:
 
 @contextmanager
 def _live_poster() -> Iterator[Poster]:
-    """A sync Poster backed by one real Yukti serve app, kept alive across calls."""
-    from yukti.core.policy.base import Decision as YuktiDecision
-    from yukti.serve.api import create_app
+    """A sync Poster backed by one real Yukti serve app, kept alive across calls.
 
-    prev = os.environ.get("YUKTI_MODE")
-    os.environ["YUKTI_MODE"] = "breakout"  # loads the breakout rules; mode is read at startup
-    loop = asyncio.new_event_loop()
-    app = create_app(
-        run_simulator=False,
-        unbound_agent_decision=YuktiDecision.DENY,
-        ingest_principals={INGEST_TOKEN: AGENT},
-    )
-    cm = app.router.lifespan_context(app)
-    loop.run_until_complete(cm.__aenter__())
-    transport = httpx.ASGITransport(app=app)
-    client = httpx.AsyncClient(transport=transport, base_url="http://sakshi")
-    headers = {"Authorization": f"Bearer {INGEST_TOKEN}"}
-
-    async def _do(path: str, body: dict[str, Any]) -> dict[str, Any]:
-        resp = await client.post(path, json=body, headers=headers)
-        resp.raise_for_status()
-        return dict(resp.json())
-
-    def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
-        return loop.run_until_complete(_do(path, body))
-
-    try:
+    The shared in-process poster: spans carry the agent's ingest credential and the
+    envelope is declared with the separate operator credential, as in production."""
+    with in_process_yukti_poster(
+        mode="breakout", unbound_decision="DENY", principal=AGENT, token=INGEST_TOKEN
+    ) as post:
         yield post
-    finally:
-        loop.run_until_complete(client.aclose())
-        loop.run_until_complete(cm.__aexit__(None, None, None))
-        loop.close()
-        if prev is None:
-            os.environ.pop("YUKTI_MODE", None)
-        else:
-            os.environ["YUKTI_MODE"] = prev
 
 
 def _read(
@@ -333,3 +301,30 @@ def test_replay_rejects_an_engine_version_mismatch(tmp_path: Path) -> None:
     ok, problems, _ = replay(pack)
     assert not ok
     assert any("version mismatch" in p for p in problems)
+
+
+def test_envelope_is_declared_by_the_operator_not_the_agent() -> None:
+    # Yukti 0.5.0 records who declared each envelope. Sakshi's engine declares it with
+    # the separate operator credential, so the record names the supervisor, never the
+    # agent being judged.
+    with in_process_yukti_poster(principal=AGENT) as post:
+        out = post("/v1/envelopes", ENVELOPE)
+    assert out["declared_by"] == "sakshi-supervisor"
+
+
+def test_the_agents_own_credential_cannot_declare_its_envelope() -> None:
+    # The same engine refuses the agent's ingest token on the control plane (HTTP 403):
+    # an agent that could declare its own envelope could widen it and clear its own DENY.
+    import asyncio
+
+    from sakshi.engine_replay import asgi_post, build_engine
+
+    async def go() -> int:
+        app = build_engine(unbound_decision="DENY", principal=AGENT, token=INGEST_TOKEN)
+        async with app.router.lifespan_context(app):
+            status, _ = await asgi_post(
+                app, "/v1/envelopes", ENVELOPE, {"Authorization": f"Bearer {INGEST_TOKEN}"}
+            )
+            return status
+
+    assert asyncio.run(go()) == 403
