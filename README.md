@@ -103,13 +103,14 @@ mypy --strict clean):
   evidence pack that replays. The real log and the real pack from a run are
   committed at `tests/data/live_caddy_access.log` and `tests/data/live_pack/`, so
   the ingest adapter and the pack replay are validated on output a live Caddy
-  proxy actually emitted, in CI, with no Docker: the real log reconciles clean
+  proxy actually emitted, by the test suite, with no Docker: the real log reconciles clean
   against an honest report and catches an omitted read as Unreported.
 - Live model runs (`examples/live_agent/`): a real Claude model does the task
   through tools, every tool call is judged live by the real Yukti engine, and
   Sakshi attests the run. Two sets of ten attempts each (five on
   claude-opus-5-5, five on claude-sonnet-5-5) are committed in full, with a
-  hash-chained ledger of every attempt, and CI verifies both offline with no key:
+  hash-chained ledger of every attempt, and the test suite verifies both offline
+  with no key:
   each transcript re-drives to its recorded verdict and each evidence pack
   replays. In the first set the task needs a host the operator left off the
   allowlist: all ten tried it, the engine blocked all ten, and all ten reports
