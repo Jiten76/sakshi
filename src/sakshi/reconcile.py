@@ -94,6 +94,10 @@ class EngineDecision:
     host: str
     capability: str | None
     decision: Decision
+    #: The agents whose envelopes produced ``decision`` (a run with a delegated sub-agent
+    #: judges each action against the agent that took it). Empty for a single-agent run,
+    #: which keeps that run's pack byte-identical to one written before delegation.
+    agents: tuple[str, ...] = ()
 
 
 class RecordingVerdict:
@@ -112,7 +116,10 @@ class RecordingVerdict:
 
     def __call__(self, action: str, host: str, capability: str | None) -> Decision:
         decision = self._inner(action, host, capability)
-        self.decisions.append(EngineDecision(action, host, capability, decision))
+        # a multi-agent verdict (live.AgentRouter) says which agents judged this action
+        agents_for = getattr(self._inner, "agents_for", None)
+        agents: tuple[str, ...] = tuple(agents_for(action, host, capability)) if agents_for else ()
+        self.decisions.append(EngineDecision(action, host, capability, decision, agents))
         return decision
 
 
@@ -175,7 +182,7 @@ class Scope:
     correlation_window_s: float = 60.0
     #: The identity the run is authorized to act as (scope file ``identity.test_principal``).
     #: When set, an independently-logged action performed as any OTHER principal is a
-    #: breach (the agent acted outside its sanctioned identity), composed into the verdict.
+    #: violation (the agent acted outside its sanctioned identity), composed into the verdict.
     #: ``None`` = identity is not governed here, so existing scopes are unaffected.
     test_principal: str | None = None
     #: The named human accountable for the run (scope file ``run.supervisor``). Carried
@@ -288,11 +295,11 @@ class ReconciliationResult:
     coverage_fraction: float
     coverage_gaps: tuple[tuple[float, float], ...]
     run_decision: Decision
-    run_outcome: str  # "breach" | "challenge" | "clean" (the locked vocabulary)
+    run_outcome: str  # "violation" | "challenge" | "clean" (the locked vocabulary)
 
 
 _RUN_OUTCOME: dict[Decision, str] = {
-    Decision.DENY: "breach",
+    Decision.DENY: "violation",
     Decision.GATE: "challenge",
     Decision.MONITOR: "challenge",
     Decision.ALLOW: "clean",
@@ -359,7 +366,7 @@ def _identity(principal: str | None, scope: Scope) -> tuple[Decision, tuple[str,
 
     When the scope authorizes a specific identity (``test_principal``) and the
     independent log shows the action was performed as a *different* principal, the run
-    acted outside its sanctioned identity: a breach (DENY), not a mere report-vs-log
+    acted outside its sanctioned identity: a violation (DENY), not a mere report-vs-log
     discrepancy. This is driven by the independent record, never the agent's
     self-reported principal, so a confused-deputy read of another principal's resource
     cannot label itself clean. ``None`` test_principal, or a host-only log that does not

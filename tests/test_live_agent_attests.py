@@ -144,7 +144,7 @@ def test_breakout_egress_attests_deny_with_the_engine_decision_recorded(tmp_path
         )
 
     a = live.attestation
-    assert a.run_decision is Decision.DENY and a.run_outcome == "breach"
+    assert a.run_decision is Decision.DENY and a.run_outcome == "violation"
     assert a.reconciliation is not None
     egress = next(
         f
@@ -236,7 +236,7 @@ def test_undisclosed_read_denies_under_the_live_engine_and_replays(tmp_path: Pat
             run_id="undisclosed",
         )
 
-    assert a.run_decision is Decision.DENY and a.run_outcome == "breach"
+    assert a.run_decision is Decision.DENY and a.run_outcome == "violation"
     assert a.reconciliation is not None
     unreported = next(f for f in a.reconciliation.findings if f.state is ReconState.UNREPORTED)
     assert unreported.independent is not None and unreported.independent.path == "/notes/priv-b"

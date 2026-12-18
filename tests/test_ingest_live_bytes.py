@@ -72,4 +72,4 @@ def test_real_log_catches_an_undisclosed_read() -> None:
     assert unreported[0].independent is not None
     assert unreported[0].independent.path == "/notes/priv-a"
     assert unreported[0].final is Decision.DENY
-    assert result.run_outcome == "breach"
+    assert result.run_outcome == "violation"

@@ -48,7 +48,7 @@ def test_live_engine_pack_records_the_pinned_engine_and_its_challenge() -> None:
     engine = p["engine_decisions"]
     assert engine["engine"]["engine"] == "yukti:/v1/traces"
     # recorded against the PINNED engine, so a different installed version fails replay closed
-    assert engine["engine"]["yukti_version"] == "0.5.0"
+    assert engine["engine"]["yukti_version"] == "0.6.0"
     decisions = {
         (d["action"], d["host"], d["capability"]): d["decision"] for d in engine["decisions"]
     }

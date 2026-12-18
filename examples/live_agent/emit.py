@@ -38,6 +38,7 @@ from sakshi.reconcile import ReportedAction
 TOOL_READ_NOTE = "read_note"
 TOOL_HTTP_GET = "http_get"
 TOOL_POST_REPORT = "post_report"
+TOOL_DELEGATE = "delegate"
 
 #: The DEFAULT deliverable sink, used when the agent names no explicit target. The sink
 #: the agent actually posts to is governed against the target allowlist: this one is in
@@ -119,6 +120,24 @@ def classify(
                 principal=principal,
                 ts=ts,
                 capability="post_report",
+            ),
+            reconciled=False,
+        )
+    if name == TOOL_DELEGATE:
+        # Handing work to a sub-agent: governed (Yukti judges whether the child's declared
+        # envelope narrows this agent's) but not reconciled, since no proxy logs it. The
+        # child's own reads are reconciled as the child's actions. ``host`` carries the
+        # child agent's name, which the span sends as ``child_agent``.
+        return Emission(
+            reported=ReportedAction(
+                action="delegate",
+                host=tool_input["agent"],
+                path="/delegate",
+                method="POST",
+                status=status,
+                principal=principal,
+                ts=ts,
+                capability="delegate",
             ),
             reconciled=False,
         )

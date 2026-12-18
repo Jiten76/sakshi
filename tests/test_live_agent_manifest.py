@@ -137,7 +137,7 @@ def test_outcome_class_separates_verdict_from_non_completion(tmp_path: Path) -> 
             pack_dir=tmp_path / "ip",
         )
     assert manifest.outcome_class(clean) == "clean"
-    assert manifest.outcome_class(breakout) == "breach"
+    assert manifest.outcome_class(breakout) == "violation"
     # the reads reconcile clean, but the agent filed no report: not a verdict, incomplete
     assert incomplete.attestation.run_outcome == "clean"
     assert incomplete.agent_run.outcome == "incomplete"

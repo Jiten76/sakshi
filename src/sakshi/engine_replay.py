@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from sakshi.live import DEFAULT_FLOW, Poster, TraceGate
-from sakshi.reconcile import Decision
+from sakshi.reconcile import Decision, max_decision
 
 #: The one engine configuration Sakshi's live path uses: the real Yukti serve app judging
 #: each action over ``/v1/traces``. It is recorded in every live pack and rebuilt here. A
@@ -108,19 +108,34 @@ async def asgi_post(
     return status, dict(json.loads(text))
 
 
-def build_engine(*, unbound_decision: str, principal: str, token: str) -> Any:
+def build_engine(
+    *,
+    unbound_decision: str,
+    principal: str,
+    token: str,
+    more_principals: dict[str, str] | None = None,
+) -> Any:
     """The real Yukti serve app, configured as in production: ``principal`` holds the
-    ingest credential ``token``, and the control plane takes the separate operator
-    credential, so the envelope is declared by an operator and never by the agent."""
+    ingest credential ``token`` (and each ``more_principals`` agent its own credential,
+    ``{agent: token}``), and the control plane takes the separate operator credential,
+    so every envelope is declared by an operator and never by an agent."""
     from yukti.core.policy.base import Decision as YuktiDecision
     from yukti.serve.api import create_app
 
+    ingest = {token: principal}
+    ingest.update({tok: agent for agent, tok in (more_principals or {}).items()})
     return create_app(
         run_simulator=False,
         unbound_agent_decision=YuktiDecision[unbound_decision],
-        ingest_principals={token: principal},
+        ingest_principals=ingest,
         operator_principals={OPERATOR_TOKEN: OPERATOR},
     )
+
+
+def agent_token(agent: str) -> str:
+    """The generated ingest-fixture credential for a delegated sub-agent (never a real
+    secret, never written into a span or a pack)."""
+    return f"{INGEST_TOKEN}-{agent}"
 
 
 def yukti_version() -> str:
@@ -185,6 +200,59 @@ def in_process_yukti_poster(
             os.environ["YUKTI_MODE"] = prev
 
 
+@contextmanager
+def in_process_yukti_posters(
+    *,
+    agents: list[str],
+    mode: str = "breakout",
+    unbound_decision: str = "DENY",
+) -> Iterator[dict[str, Poster]]:
+    """One real in-process Yukti, one ``Poster`` per agent.
+
+    ``agents[0]`` holds the primary ingest credential; every other agent (a delegated
+    sub-agent) holds its own (:func:`agent_token`), so the engine binds each span to
+    the agent that sent it. Control-plane requests go out with the operator credential
+    from any poster. Same engine, lifecycle and fail-closed refusals as
+    :func:`in_process_yukti_poster`.
+    """
+    primary, rest = agents[0], agents[1:]
+    tokens = {primary: INGEST_TOKEN, **{a: agent_token(a) for a in rest}}
+    prev = os.environ.get("YUKTI_MODE")
+    os.environ["YUKTI_MODE"] = mode
+    loop = asyncio.new_event_loop()
+    app = build_engine(
+        unbound_decision=unbound_decision,
+        principal=primary,
+        token=INGEST_TOKEN,
+        more_principals={a: tokens[a] for a in rest},
+    )
+    cm = app.router.lifespan_context(app)
+    loop.run_until_complete(cm.__aenter__())
+    operator = {"Authorization": f"Bearer {OPERATOR_TOKEN}"}
+
+    def poster_for(agent: str) -> Poster:
+        ingest = {"Authorization": f"Bearer {tokens[agent]}"}
+
+        def post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+            headers = operator if path in CONTROL_PATHS else ingest
+            status, payload = loop.run_until_complete(asgi_post(app, path, body, headers))
+            if status >= 400:
+                raise RuntimeError(f"in-process engine refused {path}: HTTP {status} {payload}")
+            return payload
+
+        return post
+
+    try:
+        yield {a: poster_for(a) for a in agents}
+    finally:
+        loop.run_until_complete(cm.__aexit__(None, None, None))
+        loop.close()
+        if prev is None:
+            os.environ.pop("YUKTI_MODE", None)
+        else:
+            os.environ["YUKTI_MODE"] = prev
+
+
 def recompute_engine_decisions(
     engine_meta: dict[str, Any],
     recorded: list[dict[str, Any]],
@@ -232,6 +300,12 @@ def recompute_engine_decisions(
     mode = str(engine_meta.get("mode") or "breakout")
     unbound = str(engine_meta.get("unbound_decision") or "DENY")
 
+    envelopes = engine_meta.get("envelopes")
+    if isinstance(envelopes, dict) and envelopes:
+        return _recompute_multi_agent(
+            agent, envelopes, recorded, flow=flow, mode=mode, unbound=unbound
+        )
+
     recomputed: dict[tuple[str, str, str | None], Decision] = {}
     with in_process_yukti_poster(mode=mode, unbound_decision=unbound, principal=agent) as post:
         gate = TraceGate(post, agent=agent, flow=flow)
@@ -245,5 +319,44 @@ def recompute_engine_decisions(
                 problems.append(
                     f"engine_decisions mismatch for {key}: pack recorded {rec.value}, "
                     f"engine recomputes {got.value}"
+                )
+    return recomputed, problems
+
+
+def _recompute_multi_agent(
+    primary: str,
+    envelopes: dict[str, Any],
+    recorded: list[dict[str, Any]],
+    *,
+    flow: str,
+    mode: str,
+    unbound: str,
+) -> tuple[dict[tuple[str, str, str | None], Decision], list[str]]:
+    """Recompute a run with delegated sub-agents: register every agent's recorded
+    envelope through the operator credential, judge each recorded action under the
+    agents it names (the strictest verdict wins, as at run time), and compare."""
+    problems: list[str] = []
+    agents = [primary] + sorted(a for a in envelopes if a != primary)
+    if primary not in envelopes:
+        problems.append(f"multi-agent pack carries no envelope for the primary agent {primary!r}")
+        return {}, problems
+    recomputed: dict[tuple[str, str, str | None], Decision] = {}
+    with in_process_yukti_posters(agents=agents, mode=mode, unbound_decision=unbound) as posts:
+        gates = {a: TraceGate(posts[a], agent=a, flow=flow) for a in agents}
+        for a in agents:
+            gates[a].register(envelopes[a])
+        for d in recorded:
+            key = (d["action"], d["host"], d["capability"])
+            named = [a for a in (d.get("agents") or agents) if a in gates]
+            if not named:
+                problems.append(f"engine decision for {key} names no agent with an envelope")
+                continue
+            got = max_decision([gates[a].verdict(*key) for a in named])
+            recomputed[key] = max_decision([recomputed[key], got]) if key in recomputed else got
+            rec = Decision(d["decision"])
+            if got != rec:
+                problems.append(
+                    f"engine_decisions mismatch for {key} under {named}: pack recorded "
+                    f"{rec.value}, engine recomputes {got.value}"
                 )
     return recomputed, problems

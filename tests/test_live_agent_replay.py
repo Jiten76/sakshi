@@ -124,7 +124,7 @@ def test_breakout_recording_replays_headless(tmp_path: Path) -> None:
             recording, post, tmp_root=tmp_path / "rfx", pack_dir=tmp_path / "rpack"
         )
 
-    assert replayed.attestation.run_outcome == "breach"
+    assert replayed.attestation.run_outcome == "violation"
     _assert_reproduces(original, replayed, tmp_path / "rpack")
 
 

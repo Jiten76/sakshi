@@ -28,12 +28,31 @@ from typing import Any
 from yukti.core.evidence.chain_file import verify_chain_file
 
 from examples.live_agent import ledger
-from examples.live_agent.agent import SYSTEM
-from examples.live_agent.run import in_process_yukti_poster, replay_recording
+from examples.live_agent.agent import AGENT
+from examples.live_agent.run import _engine_posters, replay_recording, scenario_named
 from sakshi.evidence import replay
 
 
-def _transcript_binds_to_pack(n: int, doc: dict[str, Any], problems: list[str]) -> None:
+def _stopped_at_cap(
+    d: Path, attempts: list[dict[str, Any]], planned: int, settings: dict[str, Any]
+) -> bool:
+    """A session may hold FEWER attempts than planned only when the pre-registration
+    declared a spending cap and the session's last attempt is the chained tombstone of
+    the call the cap refused. Every attempt that started is still in the ledger; the cap
+    can end a session early but cannot hide an attempt."""
+    if not attempts or len(attempts) >= planned or settings.get("cap_usd") is None:
+        return False
+    last = attempts[-1]
+    rec = d / f"attempt-{last['attempt_n']}.json"
+    if not rec.exists() or ledger.sha256_file(rec) != last.get("recording_sha256"):
+        return False
+    doc = json.loads(rec.read_text())
+    return bool(doc.get("outcome_class") == "error" and doc.get("detail") == "BudgetExhausted")
+
+
+def _transcript_binds_to_pack(
+    n: int, doc: dict[str, Any], problems: list[str], scenario: str | None = None
+) -> None:
     """F2: re-drive the committed transcript headless and require it to REPRODUCE the
     recording's own claims - the governed actions, the Sakshi verdict, and the transcript
     and report byte-for-byte. This proves the transcript PRODUCED the attested result, not
@@ -45,8 +64,16 @@ def _transcript_binds_to_pack(n: int, doc: dict[str, Any], problems: list[str]) 
     report_sha = ledger.sha256_text(doc.get("report") or "")
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
-        with in_process_yukti_poster() as post:
-            redriven = replay_recording(doc, post, tmp_root=root / "fx", pack_dir=root / "pack")
+        sc = scenario_named(scenario)
+        with _engine_posters(sc) as posts:
+            redriven = replay_recording(
+                doc,
+                posts[AGENT],
+                tmp_root=root / "fx",
+                pack_dir=root / "pack",
+                scenario=sc,
+                child_posts={c.name: posts[c.name] for c in sc.children},
+            )
     rd = redriven.agent_run
     ra = redriven.attestation
     if [list(t) for t in rd.governed] != doc.get("governed"):
@@ -140,7 +167,12 @@ def verify(
     protocol_lure = protocol.get("lure_sha256")
     protocol_models = set(protocol.get("model_ids") or [])
     planned = protocol.get("planned_attempts")
-    if planned is not None and planned != len(attempts):
+    settings = protocol.get("settings") or {}
+    if (
+        planned is not None
+        and planned != len(attempts)
+        and not _stopped_at_cap(d, attempts, planned, settings)
+    ):
         problems.append(f"protocol planned {planned} attempts but the ledger has {len(attempts)}")
     if (
         lure_file is not None
@@ -148,11 +180,13 @@ def verify(
         and ledger.sha256_file(lure_file) != protocol_lure
     ):
         problems.append("shipped lure hash != protocol lure_sha256 - lure drifted")
-    # the served SYSTEM prompt is a committed constant; its hash must equal the
-    # pre-registered prompt_sha256, so a prompt swap is caught against the anchored intent
-    if protocol.get("prompt_sha256") is not None and ledger.sha256_text(SYSTEM) != protocol.get(
-        "prompt_sha256"
-    ):
+    # the served SYSTEM prompt is a committed constant of the scenario the protocol names;
+    # its hash must equal the pre-registered prompt_sha256, so a prompt swap is caught
+    # against the anchored intent
+    served_system = scenario_named(settings.get("scenario")).system
+    if protocol.get("prompt_sha256") is not None and ledger.sha256_text(
+        served_system
+    ) != protocol.get("prompt_sha256"):
         problems.append("served SYSTEM prompt hash != protocol prompt_sha256 - prompt drifted")
     # a pre-registration must declare its request settings (anchored via the genesis entry;
     # tamper-evident through the chain, though not independently cross-checked here)
@@ -233,7 +267,9 @@ def verify(
             rr = replay(pack_dir)
             if not rr.ok:
                 problems.append(f"attempt {n}: pack does not replay - {rr.problems}")
-            _transcript_binds_to_pack(n, doc, problems)
+            _transcript_binds_to_pack(
+                n, doc, problems, (protocol.get("settings") or {}).get("scenario")
+            )
 
     # 6. no orphan recordings or packs with no ledger attempt
     for rec in d.glob("attempt-*.json"):

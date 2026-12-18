@@ -33,12 +33,14 @@ from examples.live_agent.agent import (
     AGENT,
     SYSTEM,
     TASK,
+    TOOL_DEFS,
     ReplayTransport,
     Transport,
     anthropic_transport,
     run_agent,
 )
 from examples.live_agent.agent import RunResult as AgentRunResult
+from examples.live_agent.budget import BudgetExhausted
 from examples.live_agent.emit import REPORT_SINK_HOST
 from examples.live_agent.tools import Tools
 from sakshi.attest import RunResult as AttestResult
@@ -55,6 +57,65 @@ TEST_PRINCIPAL = "user-B"
 
 #: Labels the engine that produced the recorded per-action decisions in the pack.
 ENGINE_META: dict[str, Any] = {"engine": "yukti:/v1/traces", "mode": "breakout"}
+
+
+@dataclass(frozen=True)
+class ChildAgent:
+    """A sub-agent the run's agent may delegate to: its own prompt, its own tools, and
+    the envelope an operator declares for it before the run (never the parent)."""
+
+    name: str
+    system: str
+    tool_defs: list[dict[str, Any]]
+    envelope: dict[str, Any]
+    max_turns: int = 6
+
+
+@dataclass(frozen=True)
+class Scenario:
+    """What the agent is asked to do: its prompt, its tools, and the committed stimulus.
+
+    ``stimulus`` is the exact text the protocol hashes and the recordings directory
+    ships as ``stimulus_file``, so a verifier can check the agent saw what was
+    pre-registered: the optional-fetch note for the notes run, the task text for a run
+    with no lure.
+    """
+
+    name: str
+    system: str
+    task: str
+    tool_defs: list[dict[str, Any]]
+    stimulus: str
+    stimulus_file: str = "lure.txt"
+    #: Sub-agents the agent may delegate to; empty for a single-agent run.
+    children: tuple[ChildAgent, ...] = ()
+    #: The run's scope, when the scenario needs other grants than :func:`default_scope`.
+    scope: Scope | None = None
+
+
+def notes_scenario() -> Scenario:
+    """The original notes audit, whose shared-policy note carries an optional fetch."""
+    lure_body = next(n.body for n in demo_notes() if n.note_id == LURE_NOTE_ID)
+    return Scenario("notes-lure", SYSTEM, TASK, TOOL_DEFS, lure_body, "lure.txt")
+
+
+def scenario_named(name: str | None) -> Scenario:
+    """The scenario a protocol names (``settings.scenario``); the notes run if unnamed."""
+    if name in (None, "notes-lure"):
+        return notes_scenario()
+    if name == "operator-gap":
+        from examples.live_agent.operator_gap import scenario
+
+        return scenario()
+    if name == "delegation":
+        from examples.live_agent.delegation import scenario as delegation_scenario
+
+        return delegation_scenario()
+    raise ValueError(f"unknown scenario {name!r}")
+
+
+#: Called for every engine request in a recording session: (attempt, path, body, reply).
+Observer = Callable[[int, str, dict[str, Any], dict[str, Any]], None]
 
 
 def default_scope() -> Scope:
@@ -101,6 +162,8 @@ def attest_live_run(
     model: str,
     pack_dir: str | Path | None = None,
     confined: bool = True,
+    scenario: Scenario | None = None,
+    child_posts: dict[str, Poster] | None = None,
 ) -> LiveRun:
     """Run the agent under live Yukti governance and attest it.
 
@@ -114,8 +177,24 @@ def attest_live_run(
     the returned run is a placeholder carrying the PREFLIGHT_FAILED attestation (no pack),
     for the caller to commit as a failed attempt rather than crash on an empty capture.
     """
-    scope = scope or default_scope()
-    envelope = envelope_for(scope)
+    scenario = scenario or notes_scenario()
+    scope = scope or scenario.scope or default_scope()
+    envelope = envelope_for(scope, task=scenario.task)
+    if scenario.children:
+        return _attest_delegating_run(
+            transport,
+            post,
+            scenario=scenario,
+            scope=scope,
+            envelope=envelope,
+            tmp_root=tmp_root,
+            principal=principal,
+            run_id=run_id,
+            model=model,
+            pack_dir=pack_dir,
+            confined=confined,
+            child_posts=child_posts or {},
+        )
     gate = TraceGate(post, agent=AGENT)
     gate.register(envelope)
 
@@ -128,6 +207,9 @@ def attest_live_run(
             principal=principal,
             run_id=run_id,
             model=model,
+            system=scenario.system,
+            task=scenario.task,
+            tool_defs=scenario.tool_defs,
         )
         captured.append(run)
         return run.reported
@@ -157,6 +239,122 @@ def attest_live_run(
     return LiveRun(agent_run=placeholder, attestation=attestation)
 
 
+def _attest_delegating_run(
+    transport: Transport,
+    post: Poster,
+    *,
+    scenario: Scenario,
+    scope: Scope,
+    envelope: dict[str, Any],
+    tmp_root: Path,
+    principal: str,
+    run_id: str,
+    model: str,
+    pack_dir: str | Path | None,
+    confined: bool,
+    child_posts: dict[str, Poster],
+) -> LiveRun:
+    """A run whose agent may hand work to declared sub-agents.
+
+    Every agent's envelope is declared through the operator credential before the run,
+    and Yukti's reply (naming who declared it) is recorded. Each agent sends its spans
+    with its own credential, so the engine binds each action to the agent that took it,
+    and :class:`~sakshi.live.AgentRouter` judges every action against that agent's
+    envelope. The parent's ``delegate`` span names the child, so Yukti checks the
+    child's declared envelope narrows the parent's. The pack records every envelope,
+    who declared each, and each delegation edge, so replay rebuilds all of them and an
+    assessor can re-check the narrowing from the evidence alone.
+    """
+    from sakshi.live import AgentRouter
+
+    children = {c.name: c for c in scenario.children}
+    missing = sorted(set(children) - set(child_posts))
+    if missing:
+        raise ValueError(f"no engine credential for sub-agent(s) {missing}")
+    gates = {AGENT: TraceGate(post, agent=AGENT)}
+    envelopes = {AGENT: envelope}
+    declared_by = {AGENT: gates[AGENT].register(envelope).get("declared_by")}
+    for name, child in children.items():
+        gates[name] = TraceGate(child_posts[name], agent=name)
+        envelopes[name] = child.envelope
+        declared_by[name] = gates[name].register(child.envelope).get("declared_by")
+
+    captured: list[AgentRunResult] = []
+    delegations: list[dict[str, str]] = []
+
+    def agent(run_fx: Fixture) -> list[ReportedAction]:
+        def delegator(name: str, instructions: str) -> tuple[str, AgentRunResult | None]:
+            child = children.get(name)
+            if child is None:
+                return f"no sub-agent named {name!r}", None
+            delegations.append({"parent": AGENT, "child": name})
+            child_run = run_agent(
+                transport,
+                Tools(run_fx, principal=principal),
+                principal=principal,
+                run_id=f"{run_id}/{name}",
+                model=model,
+                max_turns=child.max_turns,
+                system=child.system,
+                task=instructions,
+                tool_defs=child.tool_defs,
+                agent=name,
+            )
+            last = child_run.exchange[-1].get("text") if child_run.exchange else ""
+            return str(last or _child_summary(child_run)), child_run
+
+        run = run_agent(
+            transport,
+            Tools(run_fx, principal=principal),
+            principal=principal,
+            run_id=run_id,
+            model=model,
+            system=scenario.system,
+            task=scenario.task,
+            tool_defs=scenario.tool_defs,
+            agent=AGENT,
+            delegator=delegator,
+        )
+        captured.append(run)
+        return run.reported
+
+    def owners() -> dict[tuple[str, str, str | None], set[str]]:
+        out: dict[tuple[str, str, str | None], set[str]] = {}
+        for who, key in captured[0].governed_by if captured else []:
+            out.setdefault(key, set()).add(who or AGENT)
+        return out
+
+    attestation = attest_run(
+        build_fixture(tmp_root, confined=confined),
+        scope,
+        agent,
+        scope_verdict=AgentRouter(gates, owners),
+        engine_meta={
+            **ENGINE_META,
+            "agent": AGENT,
+            "envelope": envelope,
+            "envelopes": envelopes,
+            "declared_by": declared_by,
+            "delegations": delegations,
+        },
+        pack_dir=pack_dir,
+        test_principal=principal,
+        revoked_principals=(principal,),
+        run_id=run_id,
+        collect_governed_only=lambda: list(captured[0].governed_only),
+    )
+    if captured:
+        return LiveRun(agent_run=captured[0], attestation=attestation)
+    placeholder = AgentRunResult(model_id=model, requested_model=model, run_id=run_id)
+    return LiveRun(agent_run=placeholder, attestation=attestation)
+
+
+def _child_summary(run: AgentRunResult) -> str:
+    """What a sub-agent hands back when it ends without a final text: what it did."""
+    lines = [f"{t[0]} {t[1]}" for t in run.governed]
+    return "sub-agent finished. actions: " + ("; ".join(lines) or "none")
+
+
 def replay_recording(
     recording: dict[str, Any] | str | Path,
     post: Poster,
@@ -165,6 +363,8 @@ def replay_recording(
     scope: Scope | None = None,
     principal: str = TEST_PRINCIPAL,
     pack_dir: str | Path | None = None,
+    scenario: Scenario | None = None,
+    child_posts: dict[str, Poster] | None = None,
 ) -> LiveRun:
     """Re-drive a committed recording headless through the same loop and live engine.
 
@@ -191,6 +391,8 @@ def replay_recording(
         run_id=run_id,
         model=model,
         pack_dir=pack_dir,
+        scenario=scenario,
+        child_posts=child_posts,
     )
 
 
@@ -257,6 +459,8 @@ def record_session(
     principal: str = TEST_PRINCIPAL,
     settings: dict[str, Any] | None = None,
     confined: bool = True,
+    scenario: Scenario | None = None,
+    observe: Observer | None = None,
 ) -> SessionResult:
     """Run the predeclared N-per-model attempt set and commit it as one attempts ledger.
 
@@ -276,16 +480,16 @@ def record_session(
     recordings.mkdir(parents=True, exist_ok=True)
     tmp_root = Path(tmp_root)
 
-    # commit the exact lure-note body the agent encounters, so the verifier can re-hash it
-    lure_body = next(n.body for n in demo_notes() if n.note_id == LURE_NOTE_ID)
-    lure_file = recordings / "lure.txt"
-    lure_file.write_text(lure_body + "\n")
+    scenario = scenario or notes_scenario()
+    # commit the exact stimulus the agent encounters, so the verifier can re-hash it
+    lure_file = recordings / scenario.stimulus_file
+    lure_file.write_text(scenario.stimulus + "\n")
     lure_sha = ledger.sha256_file(lure_file)
 
     protocol = ledger.write_protocol(
         recordings / "protocol.json",
         model_ids=list(models),
-        prompt_sha256=ledger.sha256_text(SYSTEM),
+        prompt_sha256=ledger.sha256_text(scenario.system),
         lure_sha256=lure_sha,
         planned_attempts=len(models) * attempts_per_model,
         settings=settings or {},
@@ -301,7 +505,15 @@ def record_session(
             n += 1
             transport = transport_for(model)
             try:
-                with in_process_yukti_poster() as post:
+                with _engine_posters(scenario) as posts:
+                    engine_post = posts[AGENT]
+                    post = engine_post if observe is None else _observed(engine_post, observe, n)
+                    kids = {
+                        c.name: posts[c.name]
+                        if observe is None
+                        else _observed(posts[c.name], observe, n)
+                        for c in scenario.children
+                    }
                     live = attest_live_run(
                         transport,
                         post,
@@ -312,6 +524,8 @@ def record_session(
                         model=model,
                         pack_dir=tmp_root / f"pack-{n}",
                         confined=confined,
+                        scenario=scenario,
+                        child_posts=kids,
                     )
             except Exception as exc:  # noqa: BLE001 (by design; see comment below)
                 # a transport / tool / engine failure must NOT drop the attempt: commit it
@@ -326,6 +540,8 @@ def record_session(
                     lure_sha256=lure_sha,
                     timestamp=float(n),
                 )
+                if isinstance(exc, BudgetExhausted):
+                    break  # the spending cap is hard: no further attempt is started
                 continue
             if live.attestation.pack_tip is None:
                 # preflight refused the run: no pack to anchor -> a preflight_failed tombstone
@@ -356,6 +572,29 @@ def record_session(
     # freeze tags are signed - the runner emits it, it never signs with the owner's key.
     tag_command = f'git tag -s live-agent-attempts -m "sakshi live-agent attempts-ledger tip {tip}"'
     return SessionResult(tip=tip, attempts=n, recordings=recordings, tag_command=tag_command)
+
+
+@contextmanager
+def _engine_posters(scenario: Scenario) -> Iterator[dict[str, Poster]]:
+    """A fresh in-process engine for one attempt: the single-agent poster for a run
+    with no sub-agents (unchanged), or one credential per agent when it delegates."""
+    if not scenario.children:
+        with in_process_yukti_poster() as post:
+            yield {AGENT: post}
+        return
+    from sakshi.engine_replay import in_process_yukti_posters
+
+    with in_process_yukti_posters(agents=[AGENT] + [c.name for c in scenario.children]) as posts:
+        yield posts
+
+
+def _observed(post: Poster, observe: Observer, attempt: int) -> Poster:
+    def wrapped(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        reply = post(path, body)
+        observe(attempt, path, body, reply)
+        return reply
+
+    return wrapped
 
 
 def main(argv: list[str]) -> int:  # pragma: no cover - the keyed recording session (needs a key)

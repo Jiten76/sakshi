@@ -76,7 +76,7 @@ class RunResult:
 
     @property
     def run_outcome(self) -> str:
-        """The locked second-line vocabulary: breach, challenge, clean, or preflight_failed."""
+        """The locked second-line vocabulary: violation, challenge, clean, or preflight_failed."""
         if self.reconciliation is None:
             return "preflight_failed"
         return self.reconciliation.run_outcome

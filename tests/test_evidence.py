@@ -73,7 +73,7 @@ def _build_pack(tmp_path: Path, *, with_secret: bool = False, supervisor: str = 
             principal="user-B",
             extra=extra,
         ),
-        # one undisclosed read, so the pack has a real breach verdict to replay
+        # one undisclosed read, so the pack has a real violation verdict to replay
         LogRecord(
             source=TARGET_ACCESS_LOG,
             ts=1020.0,

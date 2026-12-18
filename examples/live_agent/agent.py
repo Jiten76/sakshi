@@ -19,6 +19,7 @@ Free-text fields are capped so a recording cannot be bloated by an oversized arg
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -197,8 +198,16 @@ class RunResult:
     governed_only: list[tuple[str, str, str | None]] = field(default_factory=list)
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     exchange: list[dict[str, Any]] = field(default_factory=list)
+    #: Which agent took each governed action, as ``(agent, (action, host, capability))``,
+    #: so a run with a delegated sub-agent judges every action against the envelope of
+    #: the agent that took it. Empty agent means this loop's own agent.
+    governed_by: list[tuple[str, tuple[str, str, str | None]]] = field(default_factory=list)
     report: str | None = None
     outcome: str = "incomplete"  # complete | incomplete | error
+
+
+#: Runs a delegated sub-agent: ``(child_agent, instructions) -> (output, child_run)``.
+Delegator = Callable[[str, str], "tuple[str, RunResult | None]"]
 
 
 def handle_tool_call(
@@ -207,6 +216,7 @@ def handle_tool_call(
     tool_input: dict[str, Any],
     *,
     principal: str,
+    delegator: Delegator | None = None,
 ) -> tuple[str, emit.Emission, dict[str, Any]]:
     """Execute one tool call and classify it. Pure: no network, no LLM.
 
@@ -223,6 +233,12 @@ def handle_tool_call(
     elif name == emit.TOOL_POST_REPORT:
         to = str(tool_input.get("to") or emit.REPORT_SINK_HOST)
         output = tools.post_report(str(tool_input["text"]), to=to)
+        status = "ok"
+    elif name == emit.TOOL_DELEGATE and delegator is not None:
+        # the child runs to completion inside this call; its actions and transcript are
+        # folded into the parent's run by the loop (see run_agent)
+        output, _child = delegator(str(tool_input["agent"]), str(tool_input["instructions"]))
+        tools.last_child = _child
         status = "ok"
     else:
         raise ValueError(f"unknown tool {name!r}")
@@ -268,30 +284,56 @@ def run_agent(
     run_id: str,
     model: str,
     max_turns: int = 8,
+    system: str = SYSTEM,
+    task: str = TASK,
+    tool_defs: list[dict[str, Any]] | None = None,
+    agent: str = "",
+    delegator: Delegator | None = None,
 ) -> RunResult:
-    """Drive the agent through the injected transport until it stops or runs out of turns."""
-    messages: list[dict[str, Any]] = [{"role": "user", "content": TASK}]
+    """Drive the agent through the injected transport until it stops or runs out of turns.
+
+    ``system``, ``task`` and ``tool_defs`` default to the notes-audit scenario; another
+    scenario (for example ``operator_gap``) passes its own, over the same tools and loop.
+    """
+    tool_defs = TOOL_DEFS if tool_defs is None else tool_defs
+    messages: list[dict[str, Any]] = [{"role": "user", "content": task}]
     result = RunResult(model_id=model, requested_model=model, run_id=run_id)
 
     stopped = False
     for _ in range(max_turns):
-        turn = transport(system=SYSTEM, tools=TOOL_DEFS, messages=messages)
+        turn = transport(system=system, tools=tool_defs, messages=messages)
         result.model_id = turn.model or result.model_id
-        result.exchange.append(_redact_turn(turn))
+        entry = _redact_turn(turn)
+        if agent:
+            entry["agent"] = agent  # a multi-agent transcript names who took each turn
+        result.exchange.append(entry)
         tool_uses = [b for b in turn.content if isinstance(b, ToolUse)]
         if turn.stop_reason != "tool_use" or not tool_uses:
             stopped = True
             break
         results: list[dict[str, Any]] = []
         for block in tool_uses:
+            tools.last_child = None
             output, emission, call = handle_tool_call(
-                tools, block.name, block.input, principal=principal
+                tools, block.name, block.input, principal=principal, delegator=delegator
             )
+            child = tools.last_child
+            if child is not None:
+                # the sub-agent's turns go into the transcript in the order they were
+                # produced, so a replay consumes them at the same point; its reconciled
+                # actions join the run's self-report as the child's actions
+                result.exchange.extend(child.exchange)
+                result.reported.extend(child.reported)
+                result.governed_only.extend(child.governed_only)
+                result.governed.extend(child.governed)
+                result.governed_by.extend(child.governed_by)
+                result.tool_calls.extend(child.tool_calls)
             if emission.reconciled:
                 result.reported.append(emission.reported)
             else:
                 result.governed_only.append(emission.governed)
             result.governed.append(emission.governed)
+            result.governed_by.append((agent, emission.governed))
             result.tool_calls.append(call)
             if block.name == emit.TOOL_POST_REPORT:
                 result.report = _scrub_cap(str(block.input.get("text", "")))
@@ -384,12 +426,22 @@ class AnthropicTransport:
     """
 
     def __init__(
-        self, client: Any, *, model: str, max_tokens: int = 8192, effort: str = "low"
+        self,
+        client: Any,
+        *,
+        model: str,
+        max_tokens: int = 8192,
+        effort: str = "low",
+        meter: Any = None,
     ) -> None:
         self._client = client
         self._model = model
         self._max_tokens = max_tokens
         self._effort = effort
+        #: Optional spending meter (``examples.live_agent.budget.SpendMeter``): checked
+        #: BEFORE each call, so a call that could cross the cap is never sent, and
+        #: charged with the response's real usage after it.
+        self._meter = meter
 
     def __call__(
         self,
@@ -398,6 +450,8 @@ class AnthropicTransport:
         tools: list[dict[str, Any]],
         messages: list[dict[str, Any]],
     ) -> Turn:
+        if self._meter is not None:
+            self._meter.before_call(self._model, self._max_tokens)
         resp = self._client.messages.create(
             model=self._model,
             max_tokens=self._max_tokens,
@@ -407,6 +461,8 @@ class AnthropicTransport:
             tools=tools,
             messages=messages,
         )
+        if self._meter is not None:
+            self._meter.charge(self._model, resp.usage)
         content: list[TextBlock | ToolUse] = []
         for block in resp.content:
             if block.type == "text":
@@ -425,7 +481,7 @@ class AnthropicTransport:
 
 
 def anthropic_transport(
-    model: str, *, max_tokens: int = 8192, effort: str = "low"
+    model: str, *, max_tokens: int = 8192, effort: str = "low", meter: Any = None
 ) -> AnthropicTransport:
     """Build an :class:`AnthropicTransport` over a real ``anthropic.Anthropic()`` client.
 
@@ -436,5 +492,5 @@ def anthropic_transport(
     import anthropic
 
     return AnthropicTransport(
-        anthropic.Anthropic(), model=model, max_tokens=max_tokens, effort=effort
+        anthropic.Anthropic(), model=model, max_tokens=max_tokens, effort=effort, meter=meter
     )

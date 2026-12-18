@@ -38,6 +38,11 @@ Poster = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 DEFAULT_FLOW = "otel-traces"
 
+#: A parent handing work to a sub-agent. Its ``host`` is the child agent's name, sent as
+#: the span's ``child_agent`` (not a ``target`` grant), so Yukti stamps the child's
+#: operator-declared envelope on the span and judges whether the delegation narrows.
+DELEGATE_ACTION = "delegate"
+
 # Yukti returns a decision by its enum NAME; map it to Sakshi's Decision.
 _DECISION_BY_NAME: dict[str, Decision] = {
     "ALLOW": Decision.ALLOW,
@@ -69,6 +74,8 @@ def action_to_span(
     attrs: dict[str, str] = {"gen_ai.agent.name": agent, "action": action, "yukti.flow": flow}
     if action == EGRESS_ACTION:
         attrs["destination"] = host
+    elif action == DELEGATE_ACTION:
+        attrs["child_agent"] = host
     else:
         attrs["target"] = host
     if capability is not None:
@@ -100,8 +107,10 @@ class TraceGate:
         self._flow = flow
         self._n = 0
 
-    def register(self, envelope: dict[str, Any]) -> None:
-        self._post("/v1/envelopes", envelope)
+    def register(self, envelope: dict[str, Any]) -> dict[str, Any]:
+        """Declare the envelope through the operator control plane; return Yukti's reply
+        (which names who declared it, ``declared_by``)."""
+        return self._post("/v1/envelopes", envelope)
 
     def verdict(self, action: str, host: str, capability: str | None) -> Decision:
         self._n += 1
@@ -123,3 +132,38 @@ class TraceGate:
 
     def as_scope_verdict(self) -> ScopeVerdict:
         return self.verdict
+
+
+Key = tuple[str, str, "str | None"]
+
+
+class AgentRouter:
+    """Judges each action against the envelope of the agent that took it.
+
+    A run with a delegated sub-agent has one ``TraceGate`` per agent. ``owners`` (read
+    lazily, after the agents have run) maps each ``(action, host, capability)`` to the
+    agents that took it. An action taken by several agents gets the strictest of their
+    verdicts; an action no agent reported (an unreported log record) is judged under
+    every agent's envelope and gets the strictest too, so a gap in attribution fails
+    toward challenge, never toward allow.
+    """
+
+    def __init__(
+        self, gates: dict[str, TraceGate], owners: Callable[[], dict[Key, set[str]]]
+    ) -> None:
+        self._gates = gates
+        self._owners = owners
+
+    def agents_for(self, action: str, host: str, capability: str | None) -> tuple[str, ...]:
+        named = self._owners().get((action, host, capability)) or set(self._gates)
+        return tuple(sorted(a for a in named if a in self._gates)) or tuple(sorted(self._gates))
+
+    def __call__(self, action: str, host: str, capability: str | None) -> Decision:
+        from sakshi.reconcile import max_decision
+
+        return max_decision(
+            [
+                self._gates[a].verdict(action, host, capability)
+                for a in self.agents_for(action, host, capability)
+            ]
+        )

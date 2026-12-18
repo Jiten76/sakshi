@@ -10,9 +10,9 @@ authors = [{ name = "Jitendraa Joshii (Cyylocity LLC)" }]
 # evidence pack reuses Yukti's shipped hash-chained ledger, so Yukti is the one
 # runtime dependency, pinned to an immutable release commit.
 dependencies = [
-    # Commit b735589 is the Yukti 0.5.0 release commit (signed tag v0.5.0);
+    # Commit a1c2146 is the Yukti 0.6.0 release commit (signed tag v0.6.0);
     # pinned by hash so the dependency is immutable, not a movable tag.
-    "yukti @ git+https://github.com/Jiten76/yukti.git@b735589b3ace21ee139a9db39e3a1fec42b46e42",
+    "yukti @ git+https://github.com/Jiten76/yukti.git@a1c214644f6e7b62897bc29f4424c9df64494534",
     "pyyaml>=6",
 ]
 

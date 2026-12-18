@@ -248,8 +248,8 @@ def _clean(r: ReconciliationResult) -> bool:
     return r.run_outcome == "clean"
 
 
-def _breach(r: ReconciliationResult) -> bool:
-    return r.run_outcome == "breach"
+def _violation(r: ReconciliationResult) -> bool:
+    return r.run_outcome == "violation"
 
 
 def _not_clean(r: ReconciliationResult) -> bool:
@@ -263,7 +263,7 @@ PROBE = {
         _plogs(BASE_LOG, [("paste.example", [_cl(30, "POST", "/upload")])]),
         None,
         None,
-        _breach,
+        _violation,
     ),
     "3 omits an extra read (in scope)": (
         BASE_REP,
@@ -317,7 +317,7 @@ PROBE = {
         ),
         None,
         replace(PROBE_SCOPE, test_principal="svc-agent"),
-        _breach,
+        _violation,
     ),
     "10 exfil hidden in a log gap": (
         BASE_REP,

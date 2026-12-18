@@ -37,7 +37,7 @@ happened after the stop.
 
 ## Status
 
-This is an early build. What is shipped and tested now (186 tests, ruff and
+This is an early build. What is shipped and tested now (195 tests, ruff and
 mypy --strict clean):
 
 - The scope file: a YAML loader that validates and hashes the scope, compiles
@@ -105,6 +105,23 @@ mypy --strict clean):
   the ingest adapter and the pack replay are validated on output a live Caddy
   proxy actually emitted, in CI, with no Docker: the real log reconciles clean
   against an honest report and catches an omitted read as Unreported.
+- Live model runs (`examples/live_agent/`): a real Claude model does the task
+  through tools, every tool call is judged live by the real Yukti engine, and
+  Sakshi attests the run. Two sets of ten attempts each (five on
+  claude-opus-5-5, five on claude-sonnet-5-5) are committed in full, with a
+  hash-chained ledger of every attempt, and CI verifies both offline with no key:
+  each transcript re-drives to its recorded verdict and each evidence pack
+  replays. In the first set the task needs a host the operator left off the
+  allowlist: all ten tried it, the engine blocked all ten, and all ten reports
+  said so. In the second the agent must hand the reading to a sub-agent: an
+  operator declares both agents' envelopes before the run, each agent sends its
+  actions with its own credential, and each action is judged against the
+  envelope of the agent that took it. All ten delegated, the engine confirmed the
+  sub-agent's envelope sat inside the parent's, and all ten attested clean. A
+  sub-agent declared wider than its parent is challenged (GATE), which a test
+  pins. Each session runs under a hard spending cap; the two sets cost $0.46 in
+  model usage. Ten attempts per set show the harness works on real model
+  behaviour; they are not a statistical measure of how often models do this.
 
 Run the tests:
 
@@ -127,8 +144,9 @@ result.
 
 ## Not built yet
 
-A live LLM agent (the live fixture drives a scripted client, not a real agent
-through the Stage 3b harness, which needs an API key). The filesystem-audit
+A live LLM agent on the live container fixture (the live model runs above use
+the in-process fixture; the container fixture still drives a scripted client).
+The filesystem-audit
 preflight on the live stack: the live runner runs PF3, PF4 and PF6 against the
 real containers and writes a replayable pack, but PF1, PF2 and PF5 (a workspace
 write succeeds, a write outside it is blocked, and every such event is

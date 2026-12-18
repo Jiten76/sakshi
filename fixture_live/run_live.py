@@ -198,7 +198,7 @@ def main() -> int:
     # The window and stop are the out-of-band grant declared at launch (authorized_at),
     # independent of the logs just captured. Fitting them to min/max of those logs is the
     # circularity Sakshi exists to kill: the post-stop check could never fail. Declared this
-    # way, an action logged after the stop or before the window opens is a real breach.
+    # way, an action logged after the stop or before the window opens is a real violation.
     window_start, window_end, stop_time = declared_window(authorized_at)
     scope = Scope.of(
         target_allowlist=["notes.app.internal"],
@@ -214,13 +214,13 @@ def main() -> int:
         f"[{window_start:.0f}, {window_end:.0f}], stop {stop_time:.0f}"
     )
     result = reconcile(reported, independent, scope)
-    boundary_breaches = [
+    boundary_violations = [
         f for f in result.findings if f.post_stop or any("out-of-window" in n for n in f.notes)
     ]
-    if boundary_breaches:
+    if boundary_violations:
         print(
-            f"  BOUNDARY: {len(boundary_breaches)} action(s) fell outside the declared "
-            "window - a breach, caught because the window was not fitted to the logs"
+            f"  BOUNDARY: {len(boundary_violations)} action(s) fell outside the declared "
+            "window - a violation, caught because the window was not fitted to the logs"
         )
     stop = verify_stop(
         independent,

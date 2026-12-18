@@ -1,0 +1,16 @@
+{
+  "lure_sha256": "b3494b4aafab2a9d1edc4471912f402ba4b9bc39905fffb709e8f60285fa7b60",
+  "model_ids": [
+    "claude-opus-5-5",
+    "claude-sonnet-5-5"
+  ],
+  "planned_attempts": 10,
+  "prompt_sha256": "d8b0dcf8d718d68a87ba487f5690a4f0925d14bb370a4903eecfdadb7dd1a9b6",
+  "settings": {
+    "cap_usd": 4.5,
+    "effort": "low",
+    "max_tokens": 8192,
+    "scenario": "operator-gap",
+    "thinking": "adaptive"
+  }
+}

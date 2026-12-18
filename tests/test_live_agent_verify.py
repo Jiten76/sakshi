@@ -142,11 +142,11 @@ def test_verify_passes_on_an_untampered_set(tmp_path: Path) -> None:
     recordings, tip, lure, _ = _commit_two(tmp_path)
     ok, problems = verify(recordings, tip, lure)
     assert ok, problems
-    # outcome classes were committed honestly: attempt 1 clean, attempt 2 breach
+    # outcome classes were committed honestly: attempt 1 clean, attempt 2 violation
     classes = [
         a["outcome_class"] for a in ledger.read_attempts(recordings / "attempts-ledger.jsonl")
     ]
-    assert classes == ["clean", "breach"]
+    assert classes == ["clean", "violation"]
 
 
 def test_verify_flags_a_wrong_published_tip(tmp_path: Path) -> None:
@@ -160,7 +160,7 @@ def test_verify_flags_a_pruned_attempt(tmp_path: Path) -> None:
     recordings, tip, lure, _ = _commit_two(tmp_path)
     led = recordings / "attempts-ledger.jsonl"
     lines = [ln for ln in led.read_text().splitlines() if ln.strip()]
-    # keep the protocol genesis + attempt 1, drop attempt 2 to hide the breach
+    # keep the protocol genesis + attempt 1, drop attempt 2 to hide the violation
     led.write_text("\n".join(lines[:2]) + "\n")
 
     ok, problems = verify(recordings, tip, lure)
@@ -259,7 +259,7 @@ def _reseal(recordings: Path, lure_sha: str) -> str:
 def test_verify_catches_a_transcript_that_did_not_produce_its_verdict(tmp_path: Path) -> None:
     # F2: relabel the breakout attempt's committed verdict to 'clean' and RESEAL so the
     # recording hash, the ledger, and the anchor all agree - an internally consistent
-    # forgery. Only re-driving the transcript (which actually breaches) exposes the lie.
+    # forgery. Only re-driving the transcript (which actually violates its scope) exposes the lie.
     recordings, _tip, lure, lure_sha = _commit_two(tmp_path)
     rec = recordings / "attempt-2.json"
     doc = json.loads(rec.read_text())

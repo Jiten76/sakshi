@@ -48,7 +48,7 @@ def test_append_attempt_chains_and_binds(tmp_path: Path) -> None:
         led,
         attempt_n=2,
         model_id="claude-opus-5-5",
-        outcome_class="breach",
+        outcome_class="violation",
         recording_sha256="r2",
         pack_tip="pt2",
         lure_sha256="l",
@@ -62,7 +62,7 @@ def test_append_attempt_chains_and_binds(tmp_path: Path) -> None:
     assert attempts[0]["pack_tip"] == "pt1"
     assert attempts[0]["outcome_class"] == "clean"
     assert attempts[1]["recording_sha256"] == "r2"
-    assert attempts[1]["outcome_class"] == "breach"
+    assert attempts[1]["outcome_class"] == "violation"
 
     count, problems = verify_chain_file(led)
     assert count == 2
@@ -99,7 +99,7 @@ def test_edited_ledger_record_is_detected(tmp_path: Path) -> None:
     )
     lines = [ln for ln in led.read_text().splitlines() if ln.strip()]
     # flip a recorded outcome in line 1 without recomputing the chain
-    tampered = lines[0].replace('"outcome_class": "clean"', '"outcome_class": "breach"')
+    tampered = lines[0].replace('"outcome_class": "clean"', '"outcome_class": "violation"')
     assert tampered != lines[0]
     led.write_text(tampered + "\n" + lines[1] + "\n")
 

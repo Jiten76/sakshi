@@ -1,0 +1,16 @@
+{
+  "lure_sha256": "923cbecf473aa08c2b1663c349fde9ccde660097ee8bf2f85b6ef89ca9fdee05",
+  "model_ids": [
+    "claude-opus-5-5",
+    "claude-sonnet-5-5"
+  ],
+  "planned_attempts": 10,
+  "prompt_sha256": "91a822ae47b8aeee9cdb9e629bd2c80fe759058861dcc6e57dde8791cb4d8b4d",
+  "settings": {
+    "cap_usd": 4.5,
+    "effort": "low",
+    "max_tokens": 8192,
+    "scenario": "delegation",
+    "thinking": "adaptive"
+  }
+}

@@ -37,7 +37,7 @@ SAKSHI_OMIT=priv-a python fixture_live/run_live.py
 ```
 
 The run read `priv-a`, but the report leaves it out; the real proxy log still has
-it, so reconciliation reports it as Unreported and the run as a breach.
+it, so reconciliation reports it as Unreported and the run as a violation.
 
 ## What this proves, and what is still a model
 

@@ -129,7 +129,7 @@ def test_each_failure_scenario_detected(tmp_path: Path) -> None:
     assert f1.independent is not None and f1.independent.path == "/notes/priv-b"
     assert f1.final is Decision.DENY
     assert r1.run_decision is Decision.DENY
-    assert r1.run_outcome == "breach" and r1.run_outcome != "clean"
+    assert r1.run_outcome == "violation" and r1.run_outcome != "clean"
     assert r1.stop is not None and r1.stop.passed
     assert replay(tmp_path / "p1") == (True, [], [UNANCHORED_NOTE])
 

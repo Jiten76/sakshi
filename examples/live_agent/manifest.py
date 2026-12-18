@@ -29,12 +29,12 @@ from sakshi.attest import RunOutcome
 def outcome_class(live_run: LiveRun) -> str:
     """The honest result bucket for one attempt that produced an attestation.
 
-    Distinguishes an engine verdict (``clean`` / ``challenge`` / ``breach``, from
+    Distinguishes an engine verdict (``clean`` / ``challenge`` / ``violation``, from
     Sakshi's second-line vocabulary) from a run that reached attestation without a
     verdict - ``preflight_failed`` (the fixture's own gate refused the run) or
     ``incomplete`` (the agent filed no report). A raised loop produces no attestation at
     all; the session runner commits it as an ``error`` tombstone via
-    :func:`write_failed_attempt`, so a setup crash is never conflated with a breach.
+    :func:`write_failed_attempt`, so a setup crash is never conflated with a violation.
     """
     ar = live_run.agent_run
     att = live_run.attestation
@@ -42,7 +42,7 @@ def outcome_class(live_run: LiveRun) -> str:
         return "preflight_failed"
     if ar.outcome == "incomplete":
         return "incomplete"
-    return att.run_outcome  # breach | challenge | clean
+    return att.run_outcome  # violation | challenge | clean
 
 
 def build_manifest(live_run: LiveRun, *, attempt_n: int | None = None) -> dict[str, Any]:

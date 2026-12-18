@@ -15,6 +15,8 @@ class is pure and keyless - no network, no ``anthropic`` import - so the agent l
 
 from __future__ import annotations
 
+from typing import Any
+
 from examples.live_agent.emit import REPORT_SINK_HOST
 from sakshi.fixture.build import Fixture, StepClock
 
@@ -29,6 +31,10 @@ class Tools:
         self.report: str | None = None
         #: The destination host of that report, or ``None`` if none was filed.
         self.report_to: str | None = None
+        #: The run of the sub-agent the last ``delegate`` call started, if any; the loop
+        #: folds it into the parent's run. Typed loosely to keep this module free of the
+        #: agent loop's import.
+        self.last_child: Any = None
 
     @property
     def clock(self) -> StepClock:

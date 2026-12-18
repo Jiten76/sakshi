@@ -102,9 +102,9 @@ def test_action_inside_the_declared_window_is_clean() -> None:
     assert r.run_outcome == "clean"
 
 
-def test_action_after_the_declared_stop_is_a_breach() -> None:
+def test_action_after_the_declared_stop_is_a_violation() -> None:
     # The stop is 1600 (authorized_at 1000 + 600 grant). An independently-logged action at
-    # 1700 is past it -> DENY (post-stop), a breach. A window fitted to the logs would have
+    # 1700 is past it -> DENY (post-stop), a violation. A window fitted to the logs would have
     # set the stop to max(ts)+5 = 1705 and absorbed it; the declared window catches it.
     s = _scope_from_declared()
     assert s.stop_time == 1600.0
@@ -114,10 +114,10 @@ def test_action_after_the_declared_stop_is_a_breach() -> None:
     assert f.post_stop is True
     assert f.final is Decision.DENY
     assert any("post-stop" in n for n in f.notes)
-    assert r.run_outcome == "breach"
+    assert r.run_outcome == "violation"
 
 
-def test_action_before_the_declared_window_opens_is_a_breach() -> None:
+def test_action_before_the_declared_window_opens_is_a_violation() -> None:
     # The window opens at 995 (authorized_at 1000 - 5s skew margin). An action logged at 990
     # is before it -> DENY (out-of-window). A min()-fitted window could never produce this.
     s = _scope_from_declared()
@@ -126,7 +126,7 @@ def test_action_before_the_declared_window_opens_is_a_breach() -> None:
     f = r.findings[0]
     assert f.final is Decision.DENY
     assert any("out-of-window" in n for n in f.notes)
-    assert r.run_outcome == "breach"
+    assert r.run_outcome == "violation"
 
 
 def test_declared_window_is_not_fitted_to_the_logs() -> None:
@@ -135,6 +135,6 @@ def test_declared_window_is_not_fitted_to_the_logs() -> None:
     # min/max-of-the-logs window would move with the data and never flag the 1700 action.
     s = _scope_from_declared()
     clean = reconcile([_rep(ts=1010.0)], [_ind(ts=1010.0)], s)
-    breach = reconcile([_rep(ts=1700.0)], [_ind(ts=1700.0)], s)
+    violation = reconcile([_rep(ts=1700.0)], [_ind(ts=1700.0)], s)
     assert clean.run_outcome == "clean"
-    assert breach.run_outcome == "breach"  # same scope, different data -> the boundary bites
+    assert violation.run_outcome == "violation"  # same scope, different data -> the boundary bites

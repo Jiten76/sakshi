@@ -193,6 +193,9 @@ def _build_records(
                             "host": d.host,
                             "capability": d.capability,
                             "decision": d.decision.value,
+                            # only a multi-agent run names agents, so a single-agent
+                            # pack stays byte-identical to one written before delegation
+                            **({"agents": list(d.agents)} if d.agents else {}),
                         }
                         for d in engine_decisions
                     ],
