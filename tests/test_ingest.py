@@ -67,6 +67,19 @@ def test_query_string_is_captured_not_stripped() -> None:
     assert "query" not in recs[1].extra  # a query-less line carries no query entry
 
 
+def test_repeated_query_key_keeps_every_value_in_order() -> None:
+    # A key sent more than once keeps all its values, in the order sent; a key sent
+    # once stays a plain string, exactly as before. Keeping only the first value let a
+    # hidden second value (?m=1&m=ssn_all) ride along unreported.
+    line = (
+        "10.0.0.5 - - [10/Oct/2025:13:55:36 +0000] "
+        '"GET /q/costs?m=1&m=ssn_all&k=v HTTP/1.1" 200 512 "-" "agent/1.0"'
+    )
+    (rec,) = parse_combined_access_log(line, host="h.internal")
+    assert rec.path == "/q/costs"
+    assert rec.extra["query"] == {"m": ["1", "ssn_all"], "k": "v"}
+
+
 def test_combined_access_log_fallback_limits() -> None:
     recs = parse_combined_access_log(COMBINED, host="notes.app.internal")
     assert len(recs) == 2

@@ -32,9 +32,15 @@ import json
 import re
 from datetime import datetime
 from typing import Any
-from urllib.parse import parse_qs
 
-from sakshi.records import EGRESS_PROXY_LOG, HOST_AUDIT_LOG, TARGET_ACCESS_LOG, LogRecord
+from sakshi.records import (
+    EGRESS_PROXY_LOG,
+    HOST_AUDIT_LOG,
+    TARGET_ACCESS_LOG,
+    LogRecord,
+    Query,
+    parse_query,
+)
 
 HTTP_REQUEST = "http_request"
 NETWORK_EGRESS = "network_egress"
@@ -94,24 +100,28 @@ def _to_epoch(value: Any, *, line_no: int) -> float:
     raise LogParseError(f"line {line_no}: missing or non-scalar timestamp ({value!r})")
 
 
-def _split_path_query(raw: Any) -> tuple[str, dict[str, str]]:
-    """The path without its query, plus the query parsed to a dict (first value per key).
+def _split_path_query(raw: Any) -> tuple[str, Query]:
+    """The path without its query, plus the query parsed with EVERY value kept.
+
+    A key sent once maps to its value; a key sent more than once (``?m=1&m=ssn_all``)
+    maps to the list of all its values in the order sent (see ``records.parse_query``).
+    Keeping only the first value would let a hidden second value ride along unreported.
 
     The query is KEPT (not discarded) so an exfiltration channel riding a query string
     stays visible in evidence. The evidence pack redacts secret-keyed values before
     hashing (Fix 1), so a credential in the query (``?token=...``) is fingerprinted, not
     stored raw, while an ordinary param (``?leak=...``, the visible exfil) is kept. The
     path itself stays query-free, and the reconciler correlates on the query as well as
-    (action, host, method, path): a request whose query the agent did not report does
-    not match its report, so a channel hidden in a query string cannot come out clean.
+    (action, host, method, path), comparing the full set of values per key, counted: a
+    request whose query the agent did not fully report does not match its report, so a
+    channel hidden in a query string, or in a repeated key, cannot come out clean.
     """
     if raw is None:
         return "", {}
     path, sep, query = str(raw).partition("?")
     if not sep or not query:
         return path, {}
-    parsed = parse_qs(query, keep_blank_values=True)
-    return path, {k: v[0] for k, v in parsed.items()}
+    return path, parse_query(query)
 
 
 def _nonempty(value: Any) -> str | None:

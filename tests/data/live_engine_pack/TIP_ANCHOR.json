@@ -1,7 +1,7 @@
 {
-  "anchor_ref": "anchors/live-engine-notes-run-yukti-0.6.2.json",
+  "anchor_ref": "anchors/live-engine-notes-run-yukti-0.6.3.json",
   "anchor_repo": "github.com/Jiten76/evidence-anchors",
   "identity": "34012423+Jiten76@users.noreply.github.com",
-  "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgNUF29W2bEnHTsqGih+EeYsGmd2\ndHI6jszZQ8BcJn/cEAAAASeXVrdGktZXZpZGVuY2UtdGlwAAAAAAAAAAZzaGE1MTIAAABT\nAAAAC3NzaC1lZDI1NTE5AAAAQBvarCKpzwSrXWCNKDRrQtu4AgiGfPHYcT7IozMAMEIv0V\nx04sO6tVvy73EXNtw4Wi2wKPQH4eGNBQ18dnfHwgM=\n-----END SSH SIGNATURE-----\n",
-  "tip": "48ac70236de98a5e5639476c50d86b5111d7eaa1b4a02ead3cb1d0bcb35ca972"
+  "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgNUF29W2bEnHTsqGih+EeYsGmd2\ndHI6jszZQ8BcJn/cEAAAASeXVrdGktZXZpZGVuY2UtdGlwAAAAAAAAAAZzaGE1MTIAAABT\nAAAAC3NzaC1lZDI1NTE5AAAAQDFF3xZh9ck3p7q2ti0nMnuB/eGEj2Sj5p7n20Xa7dVoVz\nIytBqk8cqMFiF2P+LezG8f7BKDIpZSkvaUFPER5gU=\n-----END SSH SIGNATURE-----\n",
+  "tip": "7226352a7292ab8e3da3f065a24cc821c7fc8081d184e8c125ae4e44d7cec557"
 }

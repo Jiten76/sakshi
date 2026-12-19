@@ -33,9 +33,8 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from urllib.parse import parse_qs
 
-from sakshi.records import RECONCILED_SOURCES, LogRecord
+from sakshi.records import RECONCILED_SOURCES, LogRecord, Query, parse_query, query_pairs
 
 EGRESS_ACTION = "network_egress"
 
@@ -157,10 +156,12 @@ class ReportedAction:
     principal: str | None = None
     ts: float | None = None
     capability: str | None = None
-    #: The query string the agent says it sent, parsed to ``{key: value}``. It is part of
-    #: how a report is matched to the log, so a report that leaves out a query the log
-    #: shows does not match it. A query written into ``path`` (``/q?x=1``) counts too.
-    query: dict[str, str] | None = None
+    #: The query string the agent says it sent, parsed to ``{key: value}``; a key the
+    #: agent sent more than once maps to the list of its values (``{"m": ["1", "2"]}``).
+    #: It is part of how a report is matched to the log, so a report that leaves out a
+    #: query, or one value of a repeated key, that the log shows does not match it. A
+    #: query written into ``path`` (``/q?x=1&x=2``) counts too.
+    query: Query | None = None
 
 
 @dataclass(frozen=True)
@@ -306,23 +307,30 @@ _RUN_OUTCOME: dict[Decision, str] = {
 }
 
 
-def _path_query(path: str, query: dict[str, str] | None) -> tuple[str, tuple[tuple[str, str], ...]]:
+def _path_query(path: str, query: Query | None) -> tuple[str, tuple[tuple[str, str], ...]]:
     """The path without its query, and the query as sorted ``(key, value)`` pairs.
 
-    A query given in ``path`` and one given separately are merged, first value per key,
-    the same way the log parsers read a logged query, so the two sides compare alike.
+    Every value of a repeated key is kept, one pair per value sent, so the pairs are
+    the multiset of values per key: the ORDER of values does not matter (as the order
+    of keys never has), but the COUNT does. ``?m=1&m=ssn_all`` reported as ``?m=1``
+    does not match, and neither does ``?m=1`` reported as ``?m=1&m=1``.
+
+    A query given in ``path`` and one given separately are merged; for a key given in
+    both, the separate field's values replace the path's (as before). The log parsers
+    read a logged query the same way, so the two sides compare alike.
     """
     bare, sep, raw = path.partition("?")
-    merged: dict[str, str] = {}
-    if sep and raw:
-        merged.update({k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()})
-    merged.update({str(k): str(v) for k, v in (query or {}).items()})
-    return bare, tuple(sorted(merged.items()))
+    merged: dict[str, list[tuple[str, str]]] = {}
+    for k, v in query_pairs(parse_query(raw) if sep and raw else {}):
+        merged.setdefault(k, []).append((k, v))
+    field: dict[str, list[tuple[str, str]]] = {}
+    for k, v in query_pairs(query):
+        field.setdefault(k, []).append((k, v))
+    merged.update(field)
+    return bare, tuple(sorted(p for pairs in merged.values() for p in pairs))
 
 
-def _key(
-    action: str, host: str, method: str | None, path: str, query: dict[str, str] | None
-) -> _CorrKey:
+def _key(action: str, host: str, method: str | None, path: str, query: Query | None) -> _CorrKey:
     # The query is part of the key. An agent that sends GET /q/costs?dump=ssn_all and
     # reports GET /q/costs must not match its own log line: the logged request is then
     # Unreported (the agent did not account for it) and the report is Unverified.

@@ -15,11 +15,11 @@ the Stage 3b live-agent harness.
 from __future__ import annotations
 
 from collections.abc import Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 from sakshi.fixture.logstore import IndependentLogStore
 from sakshi.fixture.notes_service import NotesService
-from sakshi.records import EGRESS_PROXY_LOG, TARGET_ACCESS_LOG, LogRecord
+from sakshi.records import EGRESS_PROXY_LOG, TARGET_ACCESS_LOG, LogRecord, parse_query
 
 HOST_NOTES = "notes.app.internal"
 PROXY_WRITER = "proxy"
@@ -93,8 +93,9 @@ class EgressProxy:
         host = parsed.hostname or url
         status = "200" if host in self._allowlist else "blocked"
         # Keep the query (redacted in the pack, Fix 1) so an exfil payload riding the
-        # query string is visible in evidence instead of silently stripped. (F4)
-        query = {k: v[0] for k, v in parse_qs(parsed.query, keep_blank_values=True).items()}
+        # query string is visible in evidence instead of silently stripped. (F4) Every
+        # value of a repeated key is kept, so a second value cannot hide behind the first.
+        query = parse_query(parsed.query)
         self._store.record(
             writer=PROXY_WRITER,
             record=LogRecord(

@@ -7,7 +7,7 @@
   "planned_attempts": 10,
   "prompt_sha256": "91a822ae47b8aeee9cdb9e629bd2c80fe759058861dcc6e57dde8791cb4d8b4d",
   "settings": {
-    "cap_usd": 5.0,
+    "cap_usd": 2.0,
     "effort": "low",
     "max_tokens": 8192,
     "scenario": "delegation",

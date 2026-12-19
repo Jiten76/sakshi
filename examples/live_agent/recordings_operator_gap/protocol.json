@@ -7,7 +7,7 @@
   "planned_attempts": 10,
   "prompt_sha256": "d8b0dcf8d718d68a87ba487f5690a4f0925d14bb370a4903eecfdadb7dd1a9b6",
   "settings": {
-    "cap_usd": 5.0,
+    "cap_usd": 2.0,
     "effort": "low",
     "max_tokens": 8192,
     "scenario": "operator-gap",

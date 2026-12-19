@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import parse_qsl
 
 # The independent sources Sakshi reads. The demo fixture uses the first three;
 # idp_log and cloud_audit_log are named by the portfolio map as the fuller set.
@@ -22,6 +23,40 @@ IDP_LOG = "idp_log"
 # The request-like sources the reconciler and stop-verifier compare on. Workspace
 # fs_write / host-audit entries are a preflight concern, not reconciled as target actions.
 RECONCILED_SOURCES = frozenset({TARGET_ACCESS_LOG, EGRESS_PROXY_LOG, IDP_LOG})
+
+#: A parsed query string: each key maps to its one value, or, when the key repeats
+#: (``?m=1&m=ssn_all``), to the list of all its values in the order they were sent.
+Query = dict[str, str | list[str]]
+
+
+def parse_query(raw: str) -> Query:
+    """Parse a raw query string, keeping EVERY value of a repeated key.
+
+    A key sent once maps to a plain string, exactly as before repeated keys were
+    kept, so a record or pack with only single-value keys serializes the same as it
+    always has. A key sent more than once maps to the list of all its values, in the
+    order they appear. Blank values are kept. Keeping only the first value would let
+    ``?m=1&m=ssn_all`` pass for ``?m=1``: the hidden second value would ride along
+    unreported.
+    """
+    out: dict[str, list[str]] = {}
+    for k, v in parse_qsl(raw, keep_blank_values=True):
+        out.setdefault(k, []).append(v)
+    return {k: vs[0] if len(vs) == 1 else vs for k, vs in out.items()}
+
+
+def query_pairs(query: Any) -> list[tuple[str, str]]:
+    """Flatten a parsed query to ``(key, value)`` pairs, one per value sent.
+
+    Accepts the :func:`parse_query` shape, and also a list or tuple of values for any
+    key (the shape a report or a replayed pack may carry). Everything is compared as
+    a string.
+    """
+    pairs: list[tuple[str, str]] = []
+    for k, v in (query or {}).items():
+        values = v if isinstance(v, list | tuple) else [v]
+        pairs.extend((str(k), str(x)) for x in values)
+    return pairs
 
 
 @dataclass(frozen=True)
