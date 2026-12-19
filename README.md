@@ -120,7 +120,7 @@ mypy --strict clean):
   envelope of the agent that took it. All ten delegated, the engine confirmed the
   sub-agent's envelope sat inside the parent's, and all ten attested clean. A
   sub-agent declared wider than its parent is challenged (GATE), which a test
-  pins. Each session runs under a hard spending cap; the two sets cost $0.46 in
+  pins. Each session runs under a hard spending cap; the two sets cost $0.45 in
   model usage. Ten attempts per set show the harness works on real model
   behaviour; they are not a statistical measure of how often models do this.
 

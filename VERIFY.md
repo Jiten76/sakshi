@@ -38,7 +38,7 @@ python3 -m venv .venv
 Expected: the final line names yukti at the pinned release version.
 
 ```
-Successfully installed ... yukti-0.6.0 ...
+Successfully installed ... yukti-0.6.1 ...
 ```
 
 ## 3. Run the test suite
@@ -97,7 +97,7 @@ The same signed tip is published independently in the anchor repo. Confirm the
 in-pack anchor and the public copy agree:
 
 ```
-python3 -c "import json; a=json.load(open('tests/data/live_engine_pack/TIP_ANCHOR.json')); b=json.load(open('../evidence-anchors/anchors/live-engine-notes-run-yukti-0.6.0.json')); print('tip match:', a['tip']==b['tip']); print('signature match:', a['signature']==b['signature'])"
+python3 -c "import json; a=json.load(open('tests/data/live_engine_pack/TIP_ANCHOR.json')); b=json.load(open('../evidence-anchors/anchors/live-engine-notes-run-yukti-0.6.1.json')); print('tip match:', a['tip']==b['tip']); print('signature match:', a['signature']==b['signature'])"
 ```
 
 Expected:

@@ -18,7 +18,7 @@ mirror alone could not reproduce it.
 Run it against the PINNED engine so the recorded ``yukti_version`` matches what a
 consumer installs from the pin::
 
-    PYTHONPATH=src:<yukti-v0.6.0>/src python fixture_live/build_live_engine_pack.py
+    PYTHONPATH=src:<yukti-v0.6.1>/src python fixture_live/build_live_engine_pack.py
 
 The bytes it writes (``ledger.jsonl`` + ``PUBLISHED_TIP.txt``) are committed and
 replayed in CI by ``tests/test_live_engine_pack_replays.py`` with no Docker and no
