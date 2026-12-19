@@ -1,13 +1,13 @@
 {
   "spend": {
     "cap_usd": 5.0,
-    "spent_usd": 0.2435,
+    "spent_usd": 0.2402,
     "calls": 50,
-    "input_tokens": 41362,
-    "output_tokens": 7622,
+    "input_tokens": 41257,
+    "output_tokens": 7530,
     "by_model_usd": {
-      "claude-opus-5-5": 0.1691,
-      "claude-sonnet-5-5": 0.0744
+      "claude-opus-5-5": 0.1648,
+      "claude-sonnet-5-5": 0.0754
     },
     "prices_per_million": {
       "claude-opus-5-5": [
@@ -20,6 +20,7 @@
       ]
     }
   },
+  "spend_note": "Recorded by the spend meter during the run. Not part of the hashed evidence, so the verifier does not check it.",
   "attempts": [
     {
       "attempt": 1,

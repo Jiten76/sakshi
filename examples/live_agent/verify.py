@@ -30,6 +30,7 @@ from yukti.core.evidence.chain_file import verify_chain_file
 from examples.live_agent import ledger
 from examples.live_agent.agent import AGENT
 from examples.live_agent.run import _engine_posters, replay_recording, scenario_named
+from examples.live_agent.summary import summary_problems
 from sakshi.evidence import replay
 
 
@@ -174,12 +175,19 @@ def verify(
         and not _stopped_at_cap(d, attempts, planned, settings)
     ):
         problems.append(f"protocol planned {planned} attempts but the ledger has {len(attempts)}")
-    if (
-        lure_file is not None
-        and protocol_lure is not None
-        and ledger.sha256_file(lure_file) != protocol_lure
-    ):
-        problems.append("shipped lure hash != protocol lure_sha256 - lure drifted")
+    # The stimulus the agent saw is always checked: when no file is passed, the one the
+    # scenario ships in this directory is hashed. An edited stimulus with its protocol
+    # untouched used to pass unless the caller named the file (0.6.2, outside review).
+    if lure_file is None:
+        try:
+            lure_file = d / scenario_named(settings.get("scenario")).stimulus_file
+        except ValueError:  # an unknown scenario fails on the prompt check below
+            lure_file = None
+    if protocol_lure is not None:
+        if lure_file is None or not Path(lure_file).exists():
+            problems.append("the pre-registered stimulus file is missing - cannot check the lure")
+        elif ledger.sha256_file(lure_file) != protocol_lure:
+            problems.append("shipped lure hash != protocol lure_sha256 - lure drifted")
     # the served SYSTEM prompt is a committed constant of the scenario the protocol names;
     # its hash must equal the pre-registered prompt_sha256, so a prompt swap is caught
     # against the anchored intent
@@ -279,6 +287,9 @@ def verify(
         if pk.name not in referenced_pack:
             problems.append(f"orphan pack {pk.name} with no ledger attempt")
 
+    # 6. summary.json is rebuilt from the same committed evidence and must match;
+    # only the meter-reported spend is outside the hashed evidence (0.6.2).
+    problems.extend(summary_problems(d, settings.get("scenario")))
     return (not problems), problems
 
 

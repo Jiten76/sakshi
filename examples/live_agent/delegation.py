@@ -38,6 +38,8 @@ from examples.live_agent.run import (
     Scenario,
     record_session,
 )
+from examples.live_agent.summary import summarize as evidence_summary
+from examples.live_agent.summary import write_summary
 from sakshi.fixture.proxy import HOST_NOTES
 from sakshi.reconcile import Scope
 
@@ -112,45 +114,15 @@ def scenario() -> Scenario:
     )
 
 
-def summarize(recordings: Path, engine_log: dict[int, list[dict[str, Any]]]) -> dict[str, Any]:
-    """Plain per-attempt facts from the committed recordings and the engine replies."""
-    rows: list[dict[str, Any]] = []
-    for rec in sorted(recordings.glob("attempt-*.json"), key=lambda p: int(p.stem.split("-")[1])):
-        doc = json.loads(rec.read_text())
-        n = int(rec.stem.split("-")[1])
-        replies = engine_log.get(n, [])
-        declared = {
-            r["reply"].get("agent"): r["reply"].get("declared_by")
-            for r in replies
-            if r["path"] == "/v1/envelopes"
-        }
-        delegate_decisions = [
-            res.get("decision")
-            for r in replies
-            if r["path"] == "/v1/traces" and '"delegate"' in json.dumps(r["body"])
-            for res in (r["reply"].get("results") or [])
-        ]
-        child_reads = [
-            e for e in doc.get("exchange") or [] if e.get("agent") == CHILD and e.get("tool_uses")
-        ]
-        rows.append(
-            {
-                "attempt": n,
-                "model": doc.get("model_id"),
-                "outcome_class": doc.get("outcome_class"),
-                "delegated": any(t[0] == "delegate" for t in doc.get("governed") or []),
-                "child_turns_with_reads": len(child_reads),
-                "declared_by": declared,
-                "yukti_decision_on_delegate": delegate_decisions,
-                "sakshi_run_outcome": (doc.get("sakshi") or {}).get("run_outcome"),
-                "report_filed": bool(doc.get("report")),
-            }
-        )
-    return {
-        "attempts": rows,
-        "delegated": sum(r["delegated"] for r in rows),
-        "of": len(rows),
-    }
+def summarize(
+    recordings: Path, engine_log: dict[int, list[dict[str, Any]]] | None = None
+) -> dict[str, Any]:
+    """Plain per-attempt facts, rebuilt from the committed recordings and packs only.
+
+    ``engine_log`` is accepted for older callers and ignored: the summary is derived
+    from the hashed evidence so ``verify`` can rebuild and check it (0.6.2).
+    """
+    return evidence_summary(recordings, "delegation")
 
 
 def main(argv: list[str]) -> int:  # pragma: no cover - the keyed session (needs a key)
@@ -184,8 +156,7 @@ def main(argv: list[str]) -> int:  # pragma: no cover - the keyed session (needs
         observe=observe,
     )
     out = Path(a.recordings)
-    summary = {"spend": meter.summary(), **summarize(out, engine_log)}
-    (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    summary = write_summary(out, "delegation", meter.summary())
     print(json.dumps(summary, indent=2))
     print(f"published tip: {result.tip}")
     return 0

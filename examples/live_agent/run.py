@@ -196,7 +196,7 @@ def attest_live_run(
             child_posts=child_posts or {},
         )
     gate = TraceGate(post, agent=AGENT)
-    gate.register(envelope)
+    declared_by = gate.register(envelope).get("declared_by")
 
     captured: list[AgentRunResult] = []
 
@@ -221,7 +221,7 @@ def attest_live_run(
         scope_verdict=gate.as_scope_verdict(),
         # Record the envelope alongside the engine label, so replay rebuilds this exact
         # engine offline and re-judges each action rather than trusting the recorded ones.
-        engine_meta={**ENGINE_META, "envelope": envelope},
+        engine_meta={**ENGINE_META, "envelope": envelope, "declared_by": {AGENT: declared_by}},
         pack_dir=pack_dir,
         test_principal=principal,
         revoked_principals=(principal,),
