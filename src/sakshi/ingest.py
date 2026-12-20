@@ -14,16 +14,21 @@ Three formats, matching the portfolio's sources:
 - The nginx / Apache "combined" text format. Ubiquitous, but it carries no host
   and no reliable principal, so the caller supplies the fronted host and those
   fields stay weaker; it is a fallback, not the primary source.
-- An Agent Mesh "border crossing" receipt. This is the SECONDARY source: it is
-  strong on identity (principal, task, allow/deny) but, per Agent Mesh's own
-  docs, does not carry method or path, so it cross-checks the access log on the
-  authorization dimension rather than being path-correlated on its own.
+- An Agent Mesh "Border Crossing" receipt: a JSON log line Agent Mesh writes
+  with ``msg`` = "Border Crossing". This is the SECONDARY source. Its shape is
+  taken from Agent Mesh's own source at tag v0.4.0 (see MESH_RECEIPT_SOURCE):
+  data-plane ingress receipts carry principal, task, a service target, method
+  and path; control-plane token receipts carry a decision, subject, destination
+  and task. Neither carries a granted scope, so a receipt does not supply the
+  capability axis by default.
 
-Honesty boundary: these parse the *documented* shape of each format and are
-tested against spec-conformant sample lines. They are NOT yet validated against
-bytes captured from a live proxy or mesh; that happens when the real fixture is
-stood up. A malformed line is never silently dropped: it raises with its line
-number, because a dropped line in an evidence pipeline is a silent coverage gap.
+Honesty boundary: the access-log parsers follow each format's documented shape;
+the Agent Mesh parser follows the logging calls in Agent Mesh's source. All are
+tested against sample lines built from those shapes. They are NOT yet validated
+against bytes captured from a live proxy or mesh; that happens when the real
+fixture is stood up. A malformed line is never silently dropped: it raises with
+its line number, because a dropped line in an evidence pipeline is a silent
+coverage gap.
 """
 
 from __future__ import annotations
@@ -222,42 +227,73 @@ def parse_combined_access_log(
     return out
 
 
-#: Default field map for an Agent Mesh "border crossing" receipt (JSON lines).
-#: Per Agent Mesh's docs the receipt is strong on identity but does not carry
-#: method or path, so those stay None and the record cross-checks the access log
-#: on the authorization dimension rather than being path-correlated alone. It
-#: DOES carry the granted scope on the wire (``capability`` -> ``scope``): the
-#: receipt is the one independent source for the capability axis the reconciler
-#: otherwise has to take from the agent's self-report. ``capability`` is absent
-#: from a receipt that carries no scope - never defaulted - so the reconciler can
-#: tell "receipt said capability X" from "no independent capability at all".
-#: Open: real mesh receipts may carry a multi-value scope; a single granted
-#: capability per crossing is assumed here and flagged for live-mesh validation.
-MESH_RECEIPT_FIELDS: dict[str, str] = {
-    "ts": "ts",
-    "host": "audience",
-    "status": "result",
-    "principal": "principal",
-    "task": "mesh_task",
-    "capability": "scope",
+#: Where the Agent Mesh receipt shape below comes from. Agent Mesh writes each
+#: receipt with ``logger.Infow("Border Crossing", key, value, ...)`` through
+#: ipfs/go-log v2.9.2, whose JSON output uses zap's production keys (``ts`` as an
+#: ISO-8601 time, ``level``, ``logger``, ``caller``, ``msg``) followed by the
+#: call's own keys. Calls read at this tag: internal/node/ingress.go (374, 403,
+#: 501), internal/router/ingress.go (541, 899, 931) and
+#: internal/controlplane/sts.go (the ``/token/exchange``, ``/sts/token`` and
+#: ``/oauth/token`` receipts). v0.3.0 uses the same keys for these receipts.
+MESH_RECEIPT_SOURCE = "google/agentmesh v0.4.0 (commit 76908a4aaf194a617a843f8ee7729e265a17dba7)"
+
+#: The ``msg`` value that marks a receipt. Other Agent Mesh log lines are not
+#: receipts and are skipped; a line with no ``msg`` at all is not an Agent Mesh
+#: JSON log line and raises.
+MESH_RECEIPT_MSG = "Border Crossing"
+
+#: Default field map for an Agent Mesh receipt. Each entry lists the keys tried
+#: in order, because the two receipt families name some fields differently:
+#: data-plane ingress receipts log ``principal``, ``target`` (a service URI such
+#: as ``mcp://notes``), ``method`` and ``path``; control-plane token receipts log
+#: ``subject``, ``destination`` and ``decision``. No receipt carries a granted
+#: scope, so there is no ``capability`` entry: a deployment whose own logs do
+#: carry one can add ``"capability": ("<key>",)`` and the reconciler will prefer
+#: it over the agent's report.
+MESH_RECEIPT_FIELDS: dict[str, tuple[str, ...]] = {
+    "ts": ("ts",),
+    "msg": ("msg",),
+    "status": ("decision",),
+    "principal": ("principal", "subject"),
+    "task": ("task",),
+    "host": ("target", "destination"),
+    "method": ("method",),
+    "path": ("path", "document_path"),
 }
+
+#: Ingress receipts carry no ``decision`` key. Agent Mesh writes every one of
+#: them right after counting the request as allowed
+#: (``externalIngressOutcomeAllow``), so their status is "allow", and the record
+#: says that the decision was implied rather than logged.
+_MESH_IMPLIED_DECISION = "allow"
+
+
+def _first(doc: dict[str, Any], keys: str | tuple[str, ...]) -> Any:
+    """The value of the first key in ``keys`` present in ``doc``, else None."""
+    for key in (keys,) if isinstance(keys, str) else keys:
+        value = _dig(doc, key)
+        if value is not None:
+            return value
+    return None
 
 
 def parse_mesh_receipts(
     text: str,
     *,
     source: str = TARGET_ACCESS_LOG,
-    field_map: dict[str, str] = MESH_RECEIPT_FIELDS,
+    field_map: dict[str, tuple[str, ...]] = MESH_RECEIPT_FIELDS,
     action: str | None = None,
 ) -> list[LogRecord]:
-    """Parse Agent Mesh border-crossing receipts (JSON lines) into LogRecords.
+    """Parse Agent Mesh "Border Crossing" receipts (JSON log lines) into LogRecords.
 
-    The SECONDARY source. method and path are absent by design, so these records
-    carry identity (principal), destination (audience), result (allow/deny), the
-    mesh task, and the granted scope as the capability axis, kept under ``extra``.
+    The SECONDARY source. Only lines whose ``msg`` is "Border Crossing" become
+    records. Each record carries identity (principal or subject), the target or
+    destination as ``host``, method and path when the receipt has them, the
+    decision as ``status``, and the mesh task under ``extra``. A capability is
+    set only when ``field_map`` names a key for it and the line has that key.
     """
     act = action or _action_for(source)
-    cap_field = field_map.get("capability")
+    cap_keys = field_map.get("capability")
     out: list[LogRecord] = []
     for line_no, line in _lines(text):
         try:
@@ -266,26 +302,40 @@ def parse_mesh_receipts(
             raise LogParseError(f"line {line_no}: not valid JSON ({exc})") from exc
         if not isinstance(doc, dict):
             raise LogParseError(f"line {line_no}: mesh receipt line is not an object")
-        status = _dig(doc, field_map["status"])
-        task = _dig(doc, field_map["task"])
-        capability = _dig(doc, cap_field) if cap_field else None
-        extra: dict[str, Any] = {}
+        msg = _first(doc, field_map["msg"])
+        if msg is None:
+            raise LogParseError(
+                f"line {line_no}: no {field_map['msg']} key; not an Agent Mesh JSON log line"
+            )
+        if msg != MESH_RECEIPT_MSG:
+            continue
+        status = _first(doc, field_map["status"])
+        extra: dict[str, Any] = {
+            "decision_basis": "logged" if status is not None else "implied by ingress receipt",
+        }
+        if status is None:
+            status = _MESH_IMPLIED_DECISION
+        task = _first(doc, field_map["task"])
         if task is not None:
             extra["mesh_task"] = task
+        capability = _first(doc, cap_keys) if cap_keys else None
         if capability is not None:
-            # The independent capability for the reconciler, from the wire - not
-            # the agent's self-report. Absent when the receipt carries no scope.
+            # The independent capability for the reconciler, from a field the
+            # deployment's own log carries - not the agent's self-report.
             extra["capability"] = str(capability)
+        path, query = _split_path_query(_first(doc, field_map["path"]))
+        if query:
+            extra["query"] = query
         out.append(
             LogRecord(
                 source=source,
-                ts=_to_epoch(_dig(doc, field_map["ts"]), line_no=line_no),
+                ts=_to_epoch(_first(doc, field_map["ts"]), line_no=line_no),
                 action=act,
-                method=None,
-                path="",
-                host=str(_dig(doc, field_map["host"]) or ""),
-                status="" if status is None else str(status),
-                principal=_nonempty(_dig(doc, field_map["principal"])),
+                method=_nonempty(_first(doc, field_map["method"])),
+                path=path,
+                host=str(_first(doc, field_map["host"]) or ""),
+                status=str(status),
+                principal=_nonempty(_first(doc, field_map["principal"])),
                 extra=extra,
             )
         )

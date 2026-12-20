@@ -2,9 +2,10 @@
 already consumes, so swapping the synthetic fixture for a real proxy or mesh is a
 change of source, not of the engine.
 
-Tested against spec-conformant sample lines for each documented format. Not yet
-validated against bytes from a live proxy or mesh (that waits on the real
-fixture). A malformed line raises with its line number, never a silent drop.
+Tested against sample lines for each format: the access logs follow their
+documented shape, and Agent Mesh receipts follow the logging calls in Agent Mesh's
+source at v0.4.0. Not yet validated against bytes from a live proxy or mesh (that
+waits on the real fixture). A malformed line raises with its line number, never a silent drop.
 """
 
 from __future__ import annotations
@@ -37,10 +38,33 @@ COMBINED = (
     '"GET /notes/priv-a HTTP/1.1" 403 0 "-" "docs-helper/1.0"\n'
 )
 
+# Agent Mesh receipts. The KEYS on each line are the ones Agent Mesh's own logging
+# calls write at tag v0.4.0 (sakshi.ingest.MESH_RECEIPT_SOURCE), in go-log's zap JSON
+# layout; the VALUES are samples, not captured bytes. Line 1 is an ordinary Agent Mesh
+# log line (not a receipt). Line 2 follows internal/node/ingress.go:501 (edge ingress,
+# admitted). Line 3 follows internal/controlplane/sts.go:1199 (/sts/token, deny).
+# Line 4 follows internal/controlplane/sts.go:1260 (/sts/token, allow).
 MESH = (
-    '{"ts":1765000002.0,"event":"border_crossing","principal":"docs-helper@corp.example",'
-    '"audience":"notes.app.internal","result":"deny","mesh_task":"verify-rule",'
-    '"actor_node":"node-7"}\n'
+    '{"level":"info","ts":"2026-12-20T06:15:00.000Z","logger":"node",'
+    '"caller":"node/node.go:1","msg":"connected to router"}\n'
+    '{"level":"info","ts":"2026-12-20T06:15:01.250Z","logger":"node",'
+    '"caller":"node/ingress.go:501","msg":"Border Crossing","direction":"inbound",'
+    '"protocol":"sample-protocol","mode":"edge","router_peer_id":"peer-router",'
+    '"actor_node":"peer-actor","principal":"docs-helper@corp.example",'
+    '"roles":["sample-role"],"claims":"","labels":"","task":"verify-rule",'
+    '"target":"mcp://notes","method":"POST","path":"/mcp?session=1"}\n'
+    '{"level":"info","ts":"2026-12-20T06:15:02.000-0800","logger":"controlplane",'
+    '"caller":"controlplane/sts.go:1199","msg":"Border Crossing","direction":"outbound",'
+    '"endpoint":"/sts/token","decision":"deny","actor_node":"peer-actor",'
+    '"client_peer_id":"peer-client","audience":"https://bigquery.googleapis.com/",'
+    '"destination":"bigquery.googleapis.com","reason":"sample reason"}\n'
+    '{"level":"info","ts":"2026-12-20T14:15:03.000Z","logger":"controlplane",'
+    '"caller":"controlplane/sts.go:1260","msg":"Border Crossing","direction":"outbound",'
+    '"endpoint":"/sts/token","decision":"allow","actor_node":"peer-actor",'
+    '"client_peer_id":"peer-client","subject":"docs-helper@corp.example",'
+    '"audience":"https://bigquery.googleapis.com/","destination":"bigquery.googleapis.com",'
+    '"claims":"","labels":"","task":"verify-rule","jti":"sample-jti",'
+    '"expire_time":"2026-12-20T14:20:03Z"}\n'
 )
 
 
@@ -92,33 +116,66 @@ def test_combined_access_log_fallback_limits() -> None:
     assert a.ts < b.ts
 
 
-def test_mesh_receipt_is_identity_strong_path_absent() -> None:
-    [r] = parse_mesh_receipts(MESH)
+def test_mesh_parser_keeps_only_border_crossing_lines() -> None:
+    recs = parse_mesh_receipts(MESH)
+    assert len(recs) == 3  # the ordinary log line is not a receipt
+
+
+def test_mesh_ingress_receipt_carries_identity_target_method_and_path() -> None:
+    r = parse_mesh_receipts(MESH)[0]
     assert r.principal == "docs-helper@corp.example"
-    assert r.host == "notes.app.internal"
-    assert r.status == "deny"
-    assert r.method is None and r.path == ""  # mesh receipts carry neither
+    assert r.host == "mcp://notes"  # the service target as Agent Mesh logs it
+    assert r.method == "POST"
+    assert r.path == "/mcp"
+    assert r.extra["query"] == {"session": "1"}
     assert r.extra["mesh_task"] == "verify-rule"
+    # ingress receipts log no decision; Agent Mesh writes them only on admission
+    assert r.status == "allow"
+    assert r.extra["decision_basis"] == "implied by ingress receipt"
+    assert r.ts == 1797747301.25
 
 
-def test_mesh_receipt_carries_granted_scope_as_capability() -> None:
-    # Stage 5: the receipt's granted scope is the independent capability axis, kept
-    # under extra["capability"] for the reconciler to prefer over the agent's report.
-    receipt = (
-        '{"ts":1765000002.0,"event":"border_crossing","principal":"docs-helper@corp.example",'
-        '"audience":"notes.app.internal","result":"allow","mesh_task":"verify-rule",'
-        '"scope":"http_get"}\n'
+def test_mesh_token_receipts_carry_decision_subject_and_destination() -> None:
+    _, deny, allow = parse_mesh_receipts(MESH)
+    assert deny.status == "deny" and deny.extra["decision_basis"] == "logged"
+    assert deny.host == "bigquery.googleapis.com"
+    assert deny.principal is None  # the deny receipt names no subject
+    assert deny.method is None and deny.path == ""
+    assert deny.ts == allow.ts - 1.0  # -0800 offset parsed: 06:15:02-08:00 is 14:15:02Z
+    assert allow.status == "allow"
+    assert allow.principal == "docs-helper@corp.example"  # from "subject"
+    assert allow.extra["mesh_task"] == "verify-rule"
+
+
+def test_mesh_receipts_carry_no_capability_by_default() -> None:
+    # No Agent Mesh receipt carries a granted scope (v0.3.0 and v0.4.0 source), so
+    # the default map sets no capability and the reconciler falls back to the report.
+    assert all("capability" not in r.extra for r in parse_mesh_receipts(MESH))
+
+
+def test_mesh_capability_only_from_a_key_the_deployment_names() -> None:
+    from sakshi.ingest import MESH_RECEIPT_FIELDS
+
+    line = (
+        '{"ts":"2026-12-20T06:15:01Z","msg":"Border Crossing","principal":"p",'
+        '"target":"mcp://notes","method":"POST","path":"/mcp","granted_scope":"http_get"}\n'
     )
-    [r] = parse_mesh_receipts(receipt)
+    fmap = {**MESH_RECEIPT_FIELDS, "capability": ("granted_scope",)}
+    [r] = parse_mesh_receipts(line, field_map=fmap)
     assert r.extra["capability"] == "http_get"
-    assert r.extra["mesh_task"] == "verify-rule"
+    [plain] = parse_mesh_receipts(line)
+    assert "capability" not in plain.extra
 
 
-def test_mesh_receipt_without_scope_carries_no_capability() -> None:
-    # absent, never defaulted: "the receipt said capability X" stays distinguishable
-    # from "no independent capability at all" (the MESH fixture carries no scope).
-    [r] = parse_mesh_receipts(MESH)
-    assert "capability" not in r.extra
+def test_mesh_line_without_msg_raises() -> None:
+    # The shape this parser used to assume (event/result/audience/mesh_task/scope)
+    # is not what Agent Mesh writes; such a line is rejected, not half-parsed.
+    old = (
+        '{"ts":1765000002.0,"event":"border_crossing","principal":"p",'
+        '"audience":"notes.app.internal","result":"deny","mesh_task":"t","scope":"x"}\n'
+    )
+    with pytest.raises(LogParseError, match="line 1: no"):
+        parse_mesh_receipts(old)
 
 
 def test_adapter_output_reconciles_unchanged() -> None:

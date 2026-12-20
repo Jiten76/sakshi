@@ -8,4 +8,4 @@ Stage 2 (shipped here): the benign fixture and the six preflight checks.
 Later stages add the reconciler, stop verification, and the evidence pack.
 """
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"

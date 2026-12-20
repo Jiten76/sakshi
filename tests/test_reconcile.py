@@ -281,8 +281,9 @@ def test_host_audit_writes_are_not_reconciled_as_target_actions() -> None:
 
 
 # --- Stage 5 Phase 1: capability axis sourced from the receipt (F3 partial closure) ---
-# The independent records below stand in for a mesh-receipt source: what a receipt
-# contributes to the reconciler is the granted scope under extra["capability"].
+# The independent records below carry a capability under extra["capability"], as a
+# source whose log records one would. No Agent Mesh receipt does (v0.3.0, v0.4.0); these
+# tests pin the reconciler's behavior for a source that does.
 
 
 def test_capability_from_receipt_overrules_self_report() -> None:
@@ -361,7 +362,7 @@ def test_capability_axis_is_surfaced_on_the_finding_when_self_reported() -> None
 
 
 def test_capability_axis_is_surfaced_on_the_finding_when_from_a_receipt() -> None:
-    # A receipt carries the granted scope on the wire -> the surfaced provenance says so.
+    # The independent record carries a capability -> the surfaced provenance says so.
     s = _scope()
     rep = _rep("/notes/shared-a", capability="http_get")
     rec = replace(_ind("/notes/shared-a"), extra={"capability": "file_read"})

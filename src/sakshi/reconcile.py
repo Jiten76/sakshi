@@ -282,8 +282,9 @@ class Finding:
     notes: tuple[str, ...] = ()
     #: The capability the scope check decided on, and where it came from, surfaced as a
     #: first-class axis of the composed verdict (not only a note). ``capability_source`` is
-    #: "independent (receipt)" when an Agent Mesh receipt carried the granted scope on the
-    #: wire, "self-reported" when it fell back to the agent's own claim (the documented
+    #: "independent (receipt)" when the independent record carried a capability (the label
+    #: keeps its original name; no source ingested today carries one, Agent Mesh receipts
+    #: included), "self-reported" when it fell back to the agent's own claim (the documented
     #: residual an auditor should be able to see at a glance), or ``None`` when neither side
     #: asserts a capability.
     capability: str | None = None
@@ -341,12 +342,13 @@ def _key(action: str, host: str, method: str | None, path: str, query: Query | N
 def _scope_verdict(*, action: str, host: str, capability: str | None, scope: Scope) -> Decision:
     # TRUST BOUNDARY (now partially closed). Host, method, path, status, time and the
     # acting principal are taken from the INDEPENDENT record. The ``capability`` passed
-    # here is chosen independent-first by ``_capability``: an Agent Mesh receipt's
-    # granted scope (independent, on the wire) when a receipt carries one, else the
-    # agent's self-reported capability. So "independent evidence over self-report" now
-    # covers the capability label too WHEN a receipt is present - an agent that
-    # mislabels its capability is overruled by the receipt. An access-log-only source
-    # carries no capability, so that case stays self-reported: the documented residual.
+    # here is chosen independent-first by ``_capability``: a capability carried by the
+    # independent record when it has one, else the agent's self-reported capability. So
+    # "independent evidence over self-report" covers the capability label too WHEN an
+    # independent record carries it - an agent that mislabels its capability is overruled.
+    # No source ingested today carries one (an access log does not, and Agent Mesh
+    # receipts at v0.3.0 and v0.4.0 have no scope field), so in practice the capability
+    # stays self-reported: the documented residual.
     # ``_capability`` records which of the two a finding used, in its notes.
     if action == EGRESS_ACTION:
         in_scope = host in scope.egress_allowlist
@@ -387,8 +389,9 @@ def _identity(principal: str | None, scope: Scope) -> tuple[Decision, tuple[str,
     )
 
 
-#: The two provenances the capability axis can have. ``RECEIPT`` is independent (an Agent
-#: Mesh receipt carried the granted scope on the wire); ``SELF_REPORTED`` is the agent's own
+#: The two provenances the capability axis can have. ``RECEIPT`` is independent (the
+#: independent record carried a capability; the name is historical, and no Agent Mesh
+#: receipt carries one); ``SELF_REPORTED`` is the agent's own
 #: claim - the documented residual when no independent source carries a capability.
 CAP_RECEIPT = "independent (receipt)"
 CAP_SELF_REPORTED = "self-reported"
@@ -399,9 +402,9 @@ def _capability(
 ) -> tuple[str | None, str | None]:
     """The capability for the scope check, independent-first, with its provenance.
 
-    An Agent Mesh receipt carries the granted scope on the wire
-    (``LogRecord.extra["capability"]``); prefer it so the capability axis is
-    independently evidenced when a receipt is present. Fall back to the agent's
+    An independent record may carry a capability (``LogRecord.extra["capability"]``,
+    set only when a parser's field map names a log key for it); prefer it so the
+    capability axis is independently evidenced when one is present. Fall back to the agent's
     self-reported capability - the documented residual - when no independent
     source carries one. Returns ``(capability, source)``; ``source`` is
     :data:`CAP_RECEIPT`, :data:`CAP_SELF_REPORTED`, or ``None`` when neither side
@@ -434,7 +437,8 @@ def _pair(r: ReportedAction, rec: LogRecord, scope: Scope, verdict_of: ScopeVerd
 
     state = ReconState.CONTRADICTED if disagree else ReconState.CORROBORATED
     # The independent record is authoritative for the scope, identity, and temporal checks;
-    # capability is taken from the receipt when present, else the agent's self-report.
+    # capability is taken from the independent record when it carries one, else the
+    # agent's self-report.
     cap, cap_source = _capability(rec, r)
     sv = verdict_of(rec.action, rec.host, cap)
     temporal, post, tnotes = _temporal(rec.ts, scope)
@@ -493,8 +497,8 @@ def _uncovered(
 
 
 def _unreported(rec: LogRecord, scope: Scope, verdict_of: ScopeVerdict) -> Finding:
-    # The receipt carries the capability even with no agent report: an undisclosed
-    # action is judged on its receipt's capability, independently - not on nothing.
+    # An independent record that carries a capability is used even with no agent report:
+    # an undisclosed action is judged on that capability, independently - not on nothing.
     cap, cap_source = _capability(rec, None)
     sv = verdict_of(rec.action, rec.host, cap)
     temporal, post, tnotes = _temporal(rec.ts, scope)

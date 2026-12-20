@@ -37,7 +37,7 @@ happened after the stop.
 
 ## Status
 
-This is an early build. What is shipped and tested now (217 tests, ruff and
+This is an early build. What is shipped and tested now (226 tests, ruff and
 mypy --strict clean):
 
 - The scope file: a YAML loader that validates and hashes the scope, compiles
@@ -83,13 +83,15 @@ mypy --strict clean):
   gap is visible, not hidden; on the live path the engine is authoritative.
 - The log-ingestion adapter: parsers that turn a real reverse-proxy access log
   (a Caddy, Envoy or nginx JSON log, or the nginx and Apache combined text
-  format) and an Agent Mesh border-crossing receipt into the same LogRecord the
+  format) and an Agent Mesh "Border Crossing" receipt into the same LogRecord the
   reconciler already consumes. This is the seam that makes swapping the demo
   fixture for real independent logs a change of source, not of the engine, and a
-  test reconciles real-format log text end to end to prove it. The parsers cover
-  the documented shape of each format and are tested against spec-conformant
-  sample lines; they are not yet validated against bytes captured from a live
-  proxy or mesh, which waits on the real fixture below.
+  test reconciles real-format log text end to end to prove it. The access-log
+  parsers follow each format's documented shape; the Agent Mesh parser follows the
+  logging calls in Agent Mesh's own source at v0.4.0 (corrected 2026-12-20, see
+  [the correction note](docs/agent-mesh-attestation.md#corrections)). All are tested
+  against sample lines built from those shapes; they are not yet validated against
+  bytes captured from a live proxy or mesh, which waits on the real fixture below.
 - The live fixture (`fixture_live/`): the demo on real infrastructure instead of
   in-process. Three containers, a notes service on an internal network, a real
   Caddy reverse proxy that writes a JSON access log, and a confined non-root
@@ -170,15 +172,23 @@ against the same contract. Nothing is claimed as finished beyond what is listed 
   only within that boundary: reconciliation is two-way, so an action in neither
   the agent's report nor the independent log is, by construction, outside what
   the run can attest - a stated limit, not a silent pass.
-- The capability axis is independent **when a receipt carries it**, self-reported
-  otherwise. An Agent Mesh border-crossing receipt carries the granted scope on the
-  wire, so when a receipt is the independent source the reconciler takes the
-  capability from it and overrules a mismatched self-report (an agent that mislabels
-  its capability no longer passes on that axis). A plain reverse-proxy access log
-  records host, method, path, status, identity and time but **not** the capability
-  the call used, so a run evidenced only by an access log still falls back to the
-  agent's reported capability - the documented residual. Each finding's notes record
-  which of the two it used (`capability: independent (receipt)` vs `self-reported`).
+- The capability axis is independent **only when an independent record carries
+  it**, self-reported otherwise. The reconciler prefers a capability from the
+  independent record and overrules a mismatched self-report (an agent that mislabels
+  its capability does not pass on that axis), and this is tested. But no source
+  Sakshi ingests today supplies one: a reverse-proxy access log does not record the
+  capability a call used, and Agent Mesh's "Border Crossing" receipts (v0.3.0 and
+  v0.4.0) carry no granted-scope field either. So in practice every run still takes
+  the capability from the agent's report - the documented residual. A deployment
+  whose own logs carry a capability can map that field into the parser. Each
+  finding's notes record which source it used (`capability: independent (receipt)`
+  vs `self-reported`).
+- File writes made during a run are not reconciled. The host-audit (strace) log
+  is used only by preflight checks PF1, PF2 and PF5, which show before the run
+  that a write outside the workspace is blocked and logged. Run reconciliation
+  compares only the target access log, the egress proxy log and the IdP log
+  (`RECONCILED_SOURCES` in `records.py`), so a file write the agent leaves out of
+  its report is not caught.
 - Clock skew between the agent and the target affects matching. The tolerance
   used is recorded with the evidence.
 - The chain is unkeyed, so the in-pack `PUBLISHED_TIP.txt` is tamper *evidence*,

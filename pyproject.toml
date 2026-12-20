@@ -1,6 +1,6 @@
 [project]
 name = "sakshi"
-version = "0.1.1"
+version = "0.1.2"
 description = "Supervised-run attestation: prove an autonomous agent run stayed in scope, using logs the agent could not write."
 requires-python = ">=3.11"
 readme = "README.md"
@@ -38,7 +38,7 @@ target-version = "py311"
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["src", "tests", "examples"]
+files = ["src", "tests", "examples", "scripts"]
 mypy_path = "src"
 
 [[tool.mypy.overrides]]

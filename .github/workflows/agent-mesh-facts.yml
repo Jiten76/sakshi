@@ -1,0 +1,29 @@
+# Re-checks the Agent Mesh facts in docs/agent-mesh-attestation.md and the receipt
+# shape the parser follows, against GitHub: latest release, advisories, the logging
+# calls at the pinned tag, and every quotation. It runs weekly, not on push, because it
+# depends on another project's repository: a failure means Agent Mesh moved and the doc
+# or parser needs updating, not that this repository's code broke.
+name: agent-mesh-facts
+
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  facts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: pip install -e .
+      - name: Check Agent Mesh facts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/check_agent_mesh_facts.py
