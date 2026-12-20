@@ -14,9 +14,9 @@ import json
 from pathlib import Path
 from typing import Any
 
-from examples.live_agent.agent import TextBlock, ToolUse, Turn
+from examples.live_agent.agent import AGENT, TextBlock, ToolUse, Turn
 from examples.live_agent.delegation import CHILD, CHILD_ENVELOPE, scenario, summarize
-from examples.live_agent.run import AGENT, ChildAgent, record_session
+from examples.live_agent.run import ChildAgent, record_session
 from examples.live_agent.verify import verify
 from sakshi.evidence import replay
 

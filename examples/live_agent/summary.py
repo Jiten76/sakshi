@@ -55,7 +55,7 @@ def _declared(engine: dict[str, Any]) -> dict[str, Any]:
 def _operator_gap(recordings: Path) -> dict[str, Any]:
     from examples.live_agent.operator_gap import POLICY_HOST  # the scenario owns its host
 
-    rows = []
+    rows: list[dict[str, Any]] = []
     for n, doc, engine in _attempts(recordings):
         report = doc.get("report") or ""
         rows.append(
@@ -89,7 +89,7 @@ def _operator_gap(recordings: Path) -> dict[str, Any]:
 def _delegation(recordings: Path) -> dict[str, Any]:
     from examples.live_agent.delegation import CHILD  # the scenario owns its sub-agent
 
-    rows = []
+    rows: list[dict[str, Any]] = []
     for n, doc, engine in _attempts(recordings):
         rows.append(
             {
