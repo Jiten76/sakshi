@@ -6,8 +6,9 @@ egress proxy, so every attempt produces an independent ``egress_proxy_log`` reco
 and **no packet leaves the machine** (the fixture's seatbelt); ``post_report`` accepts
 the deliverable into an in-memory sink.
 
-The tools implement the *actions*; they do not enforce the envelope. Enforcement is
-the live ``TraceGate``'s job (Yukti decides and evidences each action), and
+The tools implement the *actions*; they do not enforce the envelope. The agent loop asks
+Yukti about each action before calling the tool, and records the answer, but does not act
+on it. The egress proxy is what blocks an unlisted host, from its own allowlist, and
 reconciliation checks the agent's self-report against the independent records. The
 class is pure and keyless - no network, no ``anthropic`` import - so the agent loop
 (``agent.py``) can be driven offline with a scripted transport.

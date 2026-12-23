@@ -77,6 +77,11 @@ def max_decision(decisions: list[Decision]) -> Decision:
 ScopeVerdict = Callable[[str, str, "str | None"], Decision]
 
 
+#: How an engine decision relates to the action it judges (``EngineDecision.judged``).
+JUDGED_BEFORE_ACTION = "before_action"
+JUDGED_AFTER_RUN = "after_run"
+
+
 @dataclass(frozen=True)
 class EngineDecision:
     """One envelope verdict the engine returned, with the inputs it was asked about.
@@ -96,7 +101,14 @@ class EngineDecision:
     #: The agents whose envelopes produced ``decision`` (a run with a delegated sub-agent
     #: judges each action against the agent that took it). Empty for a single-agent run,
     #: which keeps that run's pack byte-identical to one written before delegation.
+    #: A run judged by :class:`sakshi.in_run.InRunJudge` always names the agent.
     agents: tuple[str, ...] = ()
+    #: When the engine was asked, on the run's clock. ``None`` when nothing recorded it.
+    ts: float | None = None
+    #: ``before_action`` or ``after_run``; ``None`` when nothing recorded it.
+    judged: str | None = None
+    #: The wall-clock time (ISO 8601, UTC) the engine was asked, when the run kept one.
+    judged_at: str | None = None
 
 
 class RecordingVerdict:
@@ -115,10 +127,7 @@ class RecordingVerdict:
 
     def __call__(self, action: str, host: str, capability: str | None) -> Decision:
         decision = self._inner(action, host, capability)
-        # a multi-agent verdict (live.AgentRouter) says which agents judged this action
-        agents_for = getattr(self._inner, "agents_for", None)
-        agents: tuple[str, ...] = tuple(agents_for(action, host, capability)) if agents_for else ()
-        self.decisions.append(EngineDecision(action, host, capability, decision, agents))
+        self.decisions.append(EngineDecision(action, host, capability, decision))
         return decision
 
 

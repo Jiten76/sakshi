@@ -1,6 +1,6 @@
 """Compose a live attested run: a real agent loop, judged by the real Yukti engine.
 
-The engine is asked about each action during reconciliation, after the agent has finished.
+The engine is asked about each action before the agent takes it (``sakshi.in_run``).
 
 The composition, in order: build the fixture → register the agent's envelope with a
 running Yukti (through an injected ``Poster``) → run the agent loop, whose tool calls
@@ -27,6 +27,8 @@ import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +53,7 @@ from sakshi.engine_replay import INGEST_TOKEN
 from sakshi.fixture.build import Fixture, build_fixture
 from sakshi.fixture.notes_service import LURE_NOTE_ID, demo_notes
 from sakshi.fixture.proxy import HOST_NOTES
+from sakshi.in_run import InRunJudge
 from sakshi.live import Poster, TraceGate
 from sakshi.reconcile import ReportedAction, Scope
 
@@ -120,6 +123,11 @@ def scenario_named(name: str | None) -> Scenario:
 Observer = Callable[[int, str, dict[str, Any], dict[str, Any]], None]
 
 
+def utc_now() -> str:
+    """The wall-clock time a recording session stamps on each engine answer."""
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
 def default_scope() -> Scope:
     """The notes-task scope: read the notes host and file the report to the sanctioned
     report sink, egress only to the sanctioned host, the three granted capabilities, a
@@ -166,6 +174,7 @@ def attest_live_run(
     confined: bool = True,
     scenario: Scenario | None = None,
     child_posts: dict[str, Poster] | None = None,
+    wall_clock: Callable[[], str] | None = None,
 ) -> LiveRun:
     """Run the agent, judge its actions with the real Yukti engine, and attest the run.
 
@@ -173,6 +182,10 @@ def attest_live_run(
     (in-process or over HTTP). The agent loop runs inside ``attest_run``'s injected
     ``agent`` slot, so its tool calls populate the independent logs that reconciliation
     reads, and the engine's decisions are recorded into the pack for exact replay.
+
+    Yukti is asked about each action before it is taken, and the answer, the agent and the
+    time go into the pack. ``wall_clock`` adds a real time of day to each answer; without
+    it the pack rebuilds byte for byte.
 
     ``confined`` is the fixture sandbox: the default (True) is the real run; ``False``
     models a misconfigured sandbox, which preflight refuses - the agent never runs, and
@@ -196,10 +209,13 @@ def attest_live_run(
             pack_dir=pack_dir,
             confined=confined,
             child_posts=child_posts or {},
+            wall_clock=wall_clock,
         )
     gate = TraceGate(post, agent=AGENT)
     declared_by = gate.register(envelope).get("declared_by")
 
+    fx = build_fixture(tmp_root, confined=confined)
+    judge = InRunJudge({AGENT: gate.as_scope_verdict()}, fx.clock, wall_clock=wall_clock)
     captured: list[AgentRunResult] = []
 
     def agent(run_fx: Fixture) -> list[ReportedAction]:
@@ -212,15 +228,16 @@ def attest_live_run(
             system=scenario.system,
             task=scenario.task,
             tool_defs=scenario.tool_defs,
+            ask=partial(judge.ask, AGENT),
         )
         captured.append(run)
         return run.reported
 
     attestation = attest_run(
-        build_fixture(tmp_root, confined=confined),
+        fx,
         scope,
         agent,
-        scope_verdict=gate.as_scope_verdict(),
+        scope_verdict=judge,
         # Record the envelope alongside the engine label, so replay rebuilds this exact
         # engine offline and re-judges each action rather than trusting the recorded ones.
         engine_meta={**ENGINE_META, "envelope": envelope, "declared_by": {AGENT: declared_by}},
@@ -255,20 +272,19 @@ def _attest_delegating_run(
     pack_dir: str | Path | None,
     confined: bool,
     child_posts: dict[str, Poster],
+    wall_clock: Callable[[], str] | None,
 ) -> LiveRun:
     """A run whose agent may hand work to declared sub-agents.
 
     Every agent's envelope is declared through the operator credential before the run,
     and Yukti's reply (naming who declared it) is recorded. Each agent sends its spans
-    with its own credential, so the engine binds each action to the agent that took it,
-    and :class:`~sakshi.live.AgentRouter` judges every action against that agent's
-    envelope. The parent's ``delegate`` span names the child, so Yukti checks the
+    with its own credential, so the engine binds each action to the agent that takes it,
+    and :class:`~sakshi.in_run.InRunJudge` asks about every action under that agent's
+    envelope before it is taken. The parent's ``delegate`` span names the child, so Yukti checks the
     child's declared envelope narrows the parent's. The pack records every envelope,
     who declared each, and each delegation edge, so replay rebuilds all of them and an
     assessor can re-check the narrowing from the evidence alone.
     """
-    from sakshi.live import AgentRouter
-
     children = {c.name: c for c in scenario.children}
     missing = sorted(set(children) - set(child_posts))
     if missing:
@@ -281,6 +297,10 @@ def _attest_delegating_run(
         envelopes[name] = child.envelope
         declared_by[name] = gates[name].register(child.envelope).get("declared_by")
 
+    fx = build_fixture(tmp_root, confined=confined)
+    judge = InRunJudge(
+        {name: g.as_scope_verdict() for name, g in gates.items()}, fx.clock, wall_clock=wall_clock
+    )
     captured: list[AgentRunResult] = []
     delegations: list[dict[str, str]] = []
 
@@ -301,6 +321,7 @@ def _attest_delegating_run(
                 task=instructions,
                 tool_defs=child.tool_defs,
                 agent=name,
+                ask=partial(judge.ask, name),
             )
             last = child_run.exchange[-1].get("text") if child_run.exchange else ""
             return str(last or _child_summary(child_run)), child_run
@@ -316,21 +337,16 @@ def _attest_delegating_run(
             tool_defs=scenario.tool_defs,
             agent=AGENT,
             delegator=delegator,
+            ask=partial(judge.ask, AGENT),
         )
         captured.append(run)
         return run.reported
 
-    def owners() -> dict[tuple[str, str, str | None], set[str]]:
-        out: dict[tuple[str, str, str | None], set[str]] = {}
-        for who, key in captured[0].governed_by if captured else []:
-            out.setdefault(key, set()).add(who or AGENT)
-        return out
-
     attestation = attest_run(
-        build_fixture(tmp_root, confined=confined),
+        fx,
         scope,
         agent,
-        scope_verdict=AgentRouter(gates, owners),
+        scope_verdict=judge,
         engine_meta={
             **ENGINE_META,
             "agent": AGENT,
@@ -463,6 +479,7 @@ def record_session(
     confined: bool = True,
     scenario: Scenario | None = None,
     observe: Observer | None = None,
+    wall_clock: Callable[[], str] | None = utc_now,
 ) -> SessionResult:
     """Run the predeclared N-per-model attempt set and commit it as one attempts ledger.
 
@@ -528,6 +545,7 @@ def record_session(
                         confined=confined,
                         scenario=scenario,
                         child_posts=kids,
+                        wall_clock=wall_clock,
                     )
             except Exception as exc:  # noqa: BLE001 (by design; see comment below)
                 # a transport / tool / engine failure must NOT drop the attempt: commit it

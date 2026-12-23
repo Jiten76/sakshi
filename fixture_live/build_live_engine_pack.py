@@ -34,14 +34,14 @@ from typing import Any
 
 from sakshi.engine_replay import in_process_yukti_poster
 from sakshi.evidence import build_evidence_pack, replay
-from sakshi.fixture.build import build_fixture
+from sakshi.fixture.build import StepClock, build_fixture
 from sakshi.fixture.proxy import HOST_NOTES
+from sakshi.in_run import InRunJudge
 from sakshi.live import TraceGate
 from sakshi.preflight import run_preflight
 from sakshi.reconcile import (
     Coverage,
     Decision,
-    RecordingVerdict,
     ReportedAction,
     Scope,
     reconcile,
@@ -109,22 +109,23 @@ def build() -> str:
     envelope = _envelope(s)
     coverage = Coverage.full(s.window_start, s.window_end)
 
-    # one in-scope read (engine ALLOWs) and one read of an unlisted internal host
-    # (engine GATEs where the mirror would DENY), each corroborated by an independent log
-    reported = [
-        _reported(HOST_NOTES, "/notes/shared-a", 1010.0),
-        _reported(UNLISTED_HOST, "/v1/series", 1020.0),
-    ]
-    independent = [
-        _independent(HOST_NOTES, "/notes/shared-a", 1010.0),
-        _independent(UNLISTED_HOST, "/v1/series", 1020.0),
-    ]
+    reported: list[ReportedAction] = []
+    independent: list[LogRecord] = []
+    clock = StepClock(s.window_start)
 
     with in_process_yukti_poster(principal=AGENT) as post:
         gate = TraceGate(post, agent=AGENT)
         gate.register(envelope)
-        recorder = RecordingVerdict(gate.as_scope_verdict())
-        recon = reconcile(reported, independent, s, coverage, scope_verdict=recorder)
+        judge = InRunJudge({AGENT: gate.as_scope_verdict()}, clock)
+        # one in-scope read (engine ALLOWs) and one read of an unlisted internal host
+        # (engine GATEs where the mirror would DENY), each corroborated by an independent
+        # log. The script asks the engine first and records the action on the next tick.
+        for host, path in ((HOST_NOTES, "/notes/shared-a"), (UNLISTED_HOST, "/v1/series")):
+            judge.ask(AGENT, "http_request", host, "file_read")
+            ts = clock()
+            independent.append(_independent(host, path, ts))
+            reported.append(_reported(host, path, ts))
+        recon = reconcile(reported, independent, s, coverage, scope_verdict=judge)
 
     verdicts = [(f.state.value, f.final.value) for f in recon.findings]
     assert ("corroborated", "allow") in verdicts, verdicts
@@ -152,8 +153,13 @@ def build() -> str:
         preflight=preflight,
         reconciliation=recon,
         stop=stop,
-        engine_decisions=recorder.decisions,
-        engine_meta={"engine": "yukti:/v1/traces", "mode": "breakout", "envelope": envelope},
+        engine_decisions=judge.decisions,
+        engine_meta={
+            "engine": "yukti:/v1/traces",
+            "mode": "breakout",
+            "envelope": envelope,
+            "timing": judge.timing,
+        },
     )
 
     ok, problems, attestation = replay(PACK)

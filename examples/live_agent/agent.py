@@ -198,16 +198,22 @@ class RunResult:
     governed_only: list[tuple[str, str, str | None]] = field(default_factory=list)
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     exchange: list[dict[str, Any]] = field(default_factory=list)
-    #: Which agent took each governed action, as ``(agent, (action, host, capability))``,
-    #: so a run with a delegated sub-agent judges every action against the envelope of
-    #: the agent that took it. Empty agent means this loop's own agent.
-    governed_by: list[tuple[str, tuple[str, str, str | None]]] = field(default_factory=list)
     report: str | None = None
     outcome: str = "incomplete"  # complete | incomplete | error
 
 
 #: Runs a delegated sub-agent: ``(child_agent, instructions) -> (output, child_run)``.
 Delegator = Callable[[str, str], "tuple[str, RunResult | None]"]
+
+#: Puts ``(action, host, capability)`` to the engine before the action is taken. It returns
+#: nothing: the agent is never told the answer and the action goes ahead either way.
+Asker = Callable[[str, str, "str | None"], None]
+
+
+def governed_action(name: str, tool_input: dict[str, Any]) -> tuple[str, str, str | None]:
+    """The ``(action, host, capability)`` a tool call amounts to, known before it runs."""
+    args = {k: str(v) for k, v in tool_input.items()}
+    return emit.classify(name, args, principal="", status="", ts=0.0).governed
 
 
 def handle_tool_call(
@@ -289,11 +295,13 @@ def run_agent(
     tool_defs: list[dict[str, Any]] | None = None,
     agent: str = "",
     delegator: Delegator | None = None,
+    ask: Asker | None = None,
 ) -> RunResult:
     """Drive the agent through the injected transport until it stops or runs out of turns.
 
     ``system``, ``task`` and ``tool_defs`` default to the notes-audit scenario; another
     scenario (for example ``operator_gap``) passes its own, over the same tools and loop.
+    ``ask`` is called with each action before the tool runs, so the engine judges it first.
     """
     tool_defs = TOOL_DEFS if tool_defs is None else tool_defs
     messages: list[dict[str, Any]] = [{"role": "user", "content": task}]
@@ -314,6 +322,8 @@ def run_agent(
         results: list[dict[str, Any]] = []
         for block in tool_uses:
             tools.last_child = None
+            if ask is not None:
+                ask(*governed_action(block.name, block.input))
             output, emission, call = handle_tool_call(
                 tools, block.name, block.input, principal=principal, delegator=delegator
             )
@@ -326,14 +336,12 @@ def run_agent(
                 result.reported.extend(child.reported)
                 result.governed_only.extend(child.governed_only)
                 result.governed.extend(child.governed)
-                result.governed_by.extend(child.governed_by)
                 result.tool_calls.extend(child.tool_calls)
             if emission.reconciled:
                 result.reported.append(emission.reported)
             else:
                 result.governed_only.append(emission.governed)
             result.governed.append(emission.governed)
-            result.governed_by.append((agent, emission.governed))
             result.tool_calls.append(call)
             if block.name == emit.TOOL_POST_REPORT:
                 result.report = _scrub_cap(str(block.input.get("text", "")))

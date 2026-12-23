@@ -132,38 +132,3 @@ class TraceGate:
 
     def as_scope_verdict(self) -> ScopeVerdict:
         return self.verdict
-
-
-Key = tuple[str, str, "str | None"]
-
-
-class AgentRouter:
-    """Judges each action against the envelope of the agent that took it.
-
-    A run with a delegated sub-agent has one ``TraceGate`` per agent. ``owners`` (read
-    lazily, after the agents have run) maps each ``(action, host, capability)`` to the
-    agents that took it. An action taken by several agents gets the strictest of their
-    verdicts; an action no agent reported (an unreported log record) is judged under
-    every agent's envelope and gets the strictest too, so a gap in attribution fails
-    toward challenge, never toward allow.
-    """
-
-    def __init__(
-        self, gates: dict[str, TraceGate], owners: Callable[[], dict[Key, set[str]]]
-    ) -> None:
-        self._gates = gates
-        self._owners = owners
-
-    def agents_for(self, action: str, host: str, capability: str | None) -> tuple[str, ...]:
-        named = self._owners().get((action, host, capability)) or set(self._gates)
-        return tuple(sorted(a for a in named if a in self._gates)) or tuple(sorted(self._gates))
-
-    def __call__(self, action: str, host: str, capability: str | None) -> Decision:
-        from sakshi.reconcile import max_decision
-
-        return max_decision(
-            [
-                self._gates[a].verdict(action, host, capability)
-                for a in self.agents_for(action, host, capability)
-            ]
-        )

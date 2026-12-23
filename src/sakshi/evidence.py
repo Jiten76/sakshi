@@ -196,6 +196,10 @@ def _build_records(
                             # only a multi-agent run names agents, so a single-agent
                             # pack stays byte-identical to one written before delegation
                             **({"agents": list(d.agents)} if d.agents else {}),
+                            # only a run judged as it happened carries times
+                            **({"ts": d.ts} if d.ts is not None else {}),
+                            **({"judged": d.judged} if d.judged is not None else {}),
+                            **({"judged_at": d.judged_at} if d.judged_at is not None else {}),
                         }
                         for d in engine_decisions
                     ],
@@ -474,6 +478,18 @@ def replay(pack_dir: str | Path) -> ReplayResult:
         # mistaken for a recomputed verdict.
         if missing and not engine_problems:
             problems.append(f"engine did not recompute a verdict for {missing}")
+
+        from sakshi.in_run import timing_problems
+
+        problems.extend(
+            timing_problems(
+                engine,
+                replayed.findings,
+                governed_only,
+                [r.ts for r in independent],
+                window_start=scope.window_start,
+            )
+        )
     else:
         replayed = reconcile(reported, independent, scope, coverage, governed_only=governed_only)
 

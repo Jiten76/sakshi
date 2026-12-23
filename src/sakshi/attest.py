@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from sakshi.fixture.build import Fixture
+from sakshi.in_run import InRunJudge
 from sakshi.preflight import PreflightResult, run_preflight
 from sakshi.reconcile import (
     Coverage,
@@ -103,6 +104,11 @@ def attest_run(
     engine's verdict (e.g. ``TraceGate.as_scope_verdict()``). When a live engine is
     used and a pack is written, the engine's per-action decisions are recorded so the
     pack replays the engine exactly; ``engine_meta`` labels which engine produced them.
+
+    Pass an :class:`~sakshi.in_run.InRunJudge` as ``scope_verdict`` when the agent asks the
+    engine before each action. Its recorded answers, times and agents go into the pack.
+    With any other verdict the engine is asked during reconciliation, after the run, and
+    the pack carries no decision times.
     """
     pf = run_preflight(fx)
     if not pf.passed:
@@ -121,7 +127,12 @@ def attest_run(
     cov = coverage or Coverage.full(scope.window_start, scope.window_end)
     # Record the engine's decisions only when a live engine governs the run, so a
     # mirror run writes no engine_decisions record and its pack is unchanged.
-    recorder = RecordingVerdict(scope_verdict) if scope_verdict is not None else None
+    recorder: InRunJudge | RecordingVerdict | None
+    if isinstance(scope_verdict, InRunJudge):
+        recorder = scope_verdict
+        engine_meta = {**(engine_meta or {}), "timing": scope_verdict.timing}
+    else:
+        recorder = RecordingVerdict(scope_verdict) if scope_verdict is not None else None
     recon = reconcile(
         list(reported), retained, scope, cov, scope_verdict=recorder, governed_only=governed_only
     )
