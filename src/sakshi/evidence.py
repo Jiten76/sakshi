@@ -40,9 +40,9 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from yukti.core.evidence.anchor import AnchorStatus, verify_pack_anchor
+from yukti.core.evidence.anchor import AnchorStatus, TipAnchor, load_anchor, verify_pack_anchor
 from yukti.core.evidence.base import EvidenceRecord, EvidenceTier
-from yukti.core.evidence.chain_file import ChainFileEvidenceStore, verify_chain_file
+from yukti.core.evidence.chain_file import ChainFileEvidenceStore, tip_of, verify_chain_file
 from yukti.core.evidence.redaction import DEFAULT_REDACT_KEYS as _YUKTI_REDACT_KEYS
 from yukti.core.evidence.redaction import redact as _yukti_redact
 
@@ -319,6 +319,44 @@ UNANCHORED_NOTE = (
 )
 
 
+def _load_pack_anchor(pack_dir: Path) -> tuple[TipAnchor | None, str | None]:
+    """Read the pack's ``TIP_ANCHOR.json`` as ``(anchor, error)``.
+
+    ``(None, None)`` means there is no anchor file. A file that is there but is not a
+    readable anchor gives an error, never an exception and never "no anchor".
+    """
+    try:
+        return load_anchor(pack_dir / "TIP_ANCHOR.json"), None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return None, f"TIP_ANCHOR.json is not a readable anchor ({type(exc).__name__}: {exc})"
+
+
+def _attestation_notes(pack_dir: Path) -> list[str]:
+    """What the pack's anchor file fails to show, without checking its signature.
+
+    The anchor is compared with the same recomputed tip :func:`verify_anchor` uses, so a
+    pack rebuilt after it was anchored is flagged here too. An empty list means only that
+    the anchor names this ledger's tip; whether a trusted key signed it is
+    :func:`verify_anchor`'s question.
+    """
+    anchor, error = _load_pack_anchor(pack_dir)
+    if error is not None:
+        return [f"Unreadable anchor: {error}, so nothing vouches for this pack"]
+    if anchor is None:
+        return [UNANCHORED_NOTE]
+    try:
+        tip = tip_of(pack_dir / "ledger.jsonl")
+    except (TypeError, AttributeError):  # a line that is JSON but not a ledger entry
+        return ["Stale anchor: the ledger is damaged, so its tip cannot be recomputed"]
+    if anchor.tip != tip:
+        note = (
+            f"Stale anchor: TIP_ANCHOR.json names tip {anchor.tip[:12]}, but this ledger's "
+            f"tip is {tip[:12]}, so the anchor does not vouch for this pack"
+        )
+        return [note]
+    return []
+
+
 class ReplayResult(NamedTuple):
     """The outcome of :func:`replay`, split into two independent axes.
 
@@ -327,9 +365,11 @@ class ReplayResult(NamedTuple):
       ``ok`` is ``not problems`` and reflects integrity alone.
     * ``attestation`` - the *attestation* axis, kept separate so a consistent but
       unanchored pack is never silently read as attested. It carries
-      :data:`UNANCHORED_NOTE` when no ``TIP_ANCHOR.json`` is present, and is empty
-      when one is (its cryptographic validity is checked by :func:`verify_anchor`,
-      the fail-closed out-of-band authority - never asserted here).
+      :data:`UNANCHORED_NOTE` when no ``TIP_ANCHOR.json`` is present, and a note when
+      one is present but unreadable or names a tip other than this ledger's. It is
+      empty only when the anchor names this tip. Empty is not "attested": the
+      signature is checked by :func:`verify_anchor`, the fail-closed out-of-band
+      authority, and never asserted here.
     """
 
     ok: bool
@@ -343,8 +383,8 @@ def replay(pack_dir: str | Path) -> ReplayResult:
     Returns a :class:`ReplayResult` ``(ok, problems, attestation)``. A fresh checkout
     with only the pack can run this. A corrupted (unreadable) ledger line is reported,
     not raised. ``ok``/``problems`` are the integrity axis and check the in-pack
-    ``PUBLISHED_TIP.txt``; the ``attestation`` axis reports whether an out-of-band
-    signed anchor is present, and the stronger fail-closed check of its validity is
+    ``PUBLISHED_TIP.txt``; the ``attestation`` axis reports a missing, unreadable or
+    stale anchor, and the stronger fail-closed check of its signature is
     :func:`verify_anchor`. The two axes are independent: an unanchored pack whose chain
     re-derives is ``ok`` for integrity yet carries the unanchored attestation note.
     """
@@ -352,12 +392,16 @@ def replay(pack_dir: str | Path) -> ReplayResult:
     ledger = pack_dir / "ledger.jsonl"
     problems: list[str] = []
 
+    # Attestation axis - independent of integrity, and reported on every path out of
+    # here. A matching anchor earns no assurance; verify_anchor is the authority on it.
+    attestation = _attestation_notes(pack_dir)
+
     if not ledger.exists():
-        return ReplayResult(False, [f"no ledger.jsonl in {pack_dir}"], [])
+        return ReplayResult(False, [f"no ledger.jsonl in {pack_dir}"], attestation)
 
     parse_problems = _parse_ledger_lines(ledger)
     if parse_problems:
-        return ReplayResult(False, parse_problems, [])
+        return ReplayResult(False, parse_problems, attestation)
 
     _, chain_problems = verify_chain_file(ledger)
     problems.extend(chain_problems)
@@ -370,13 +414,6 @@ def replay(pack_dir: str | Path) -> ReplayResult:
             f"ledger tip {tip[:12]}… != published tip {published[:12]}… "
             "- a record was added, removed, or edited"
         )
-
-    # Attestation axis - independent of integrity, fail-closed like verify_anchor:
-    # a missing signed anchor is reported, never treated as attested. Presence of a
-    # TIP_ANCHOR.json earns no assurance here; verify_anchor is the authority on it.
-    attestation: list[str] = []
-    if not (pack_dir / "TIP_ANCHOR.json").exists():
-        attestation.append(UNANCHORED_NOTE)
 
     payloads = _payloads_by_kind(ledger)
     inputs = payloads.get("inputs")
@@ -476,10 +513,14 @@ def verify_anchor(
       may exist, which a full re-stitch rewrites, so it is not out-of-band evidence;
       this never reads as anchored (the fail-closed rule).
     * ``"failed"`` - an anchor is present but does not verify: the recomputed tip
-      differs from the signed one, the signer is untrusted, or the signature is bad.
+      differs from the signed one, the signer is untrusted, the signature is bad, or
+      the anchor file cannot be read.
     """
     pack_dir = Path(pack_dir)
     ledger = pack_dir / "ledger.jsonl"
     if not ledger.exists():
         return "failed", [f"no ledger.jsonl in {pack_dir}"]
+    _, error = _load_pack_anchor(pack_dir)
+    if error is not None:
+        return "failed", [error]
     return verify_pack_anchor(ledger, pack_dir / "TIP_ANCHOR.json", allowed_signers=allowed_signers)

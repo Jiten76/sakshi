@@ -37,7 +37,7 @@ happened after the stop.
 
 ## Status
 
-This is an early build. What is shipped and tested now (226 tests, ruff and
+This is an early build. What is shipped and tested now (239 tests, ruff and
 mypy --strict clean):
 
 - The scope file: a YAML loader that validates and hashes the scope, compiles
@@ -58,8 +58,8 @@ mypy --strict clean):
 - The evidence pack: the run recorded to a hash-chained ledger with secrets
   redacted before hashing. `replay` reports two independent axes - integrity (the
   chain re-derives and catches edits against the retained tip) and attestation (a
-  note that the pack is `unanchored` when no signed anchor is present, so a
-  consistent pack is never read as attested) - and `verify_anchor` is the
+  note when the pack has no signed anchor, or has one that is unreadable or names a
+  different tip, so a consistent pack is never read as attested) - and `verify_anchor` is the
   fail-closed out-of-band authority that confirms the tip against a trusted
   signer and reports `unanchored` when no signed anchor exists. A live-engine run
   also records the engine's per-action decisions and the envelope that produced
@@ -195,7 +195,8 @@ against the same contract. Nothing is claimed as finished beyond what is listed 
   not proof: anyone who can rewrite the whole pack can re-stitch it and rewrite
   that tip file beside it, so a re-stitched pack still re-derives cleanly on the
   integrity axis. `replay` does not pass it off as attested - its attestation axis
-  reports the pack `unanchored` whenever no signed `TIP_ANCHOR.json` is present, so
+  reports the pack `unanchored` whenever no signed `TIP_ANCHOR.json` is present, and
+  flags one left over from an earlier build of the pack, so
   chain-integrity is never mistaken for an out-of-band guarantee. `verify_anchor` is
   the fail-closed cryptographic defence - it checks a signed `TIP_ANCHOR.json`
   against a trusted signer the pack holder does not have, and reports `unanchored`

@@ -50,7 +50,7 @@ Successfully installed ... yukti-0.7.1 ...
 Expected:
 
 ```
-226 passed in ...s
+239 passed in ...s
 ```
 
 ## 4. Replay the committed live-engine evidence pack
@@ -70,7 +70,8 @@ ReplayResult(ok=True, problems=[], attestation=[])
 ```
 
 `ok=True` means the hash chain re-derives and every recorded verdict reproduces.
-`attestation=[]` means a signed out-of-band anchor is present; step 5 checks it.
+`attestation=[]` means the pack carries an anchor file that names this ledger's tip.
+It does not mean the signature is good; step 5 checks that.
 
 ## 5. Verify the anchor against the pinned trust root
 

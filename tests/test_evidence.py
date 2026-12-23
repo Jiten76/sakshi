@@ -7,8 +7,9 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
 from yukti.core.evidence.base import EvidenceRecord, EvidenceTier
-from yukti.core.evidence.chain_file import ChainFileEvidenceStore, verify_chain_file
+from yukti.core.evidence.chain_file import ChainFileEvidenceStore, tip_of, verify_chain_file
 
 from sakshi.engine_replay import in_process_yukti_poster
 from sakshi.evidence import (
@@ -18,6 +19,7 @@ from sakshi.evidence import (
     build_evidence_pack,
     redact,
     replay,
+    verify_anchor,
 )
 from sakshi.fixture.build import build_fixture
 from sakshi.live import TraceGate
@@ -147,14 +149,66 @@ def test_replay_flags_an_unanchored_pack_without_failing_integrity(tmp_path: Pat
     assert result.attestation == [UNANCHORED_NOTE]  # attestation axis: honestly unanchored
 
 
-def test_replay_is_silent_on_attestation_when_an_anchor_is_present(tmp_path: Path) -> None:
-    # A present TIP_ANCHOR.json earns no note here: replay never vouches for a signature.
-    # verify_anchor is the fail-closed authority on whether that anchor actually holds.
+def _put_anchor(pack_dir: Path, tip: str) -> None:
+    body = {"tip": tip, "identity": "anchor@sakshi.test", "signature": "not checked by replay"}
+    (pack_dir / "TIP_ANCHOR.json").write_text(json.dumps(body), encoding="utf-8")
+
+
+def test_replay_raises_no_note_when_the_anchor_names_this_tip(tmp_path: Path) -> None:
+    # The anchor names the ledger's tip, so there is nothing to flag. That is not a vouch:
+    # the signature here is junk, and only verify_anchor checks it.
     pack_dir = _build_pack(tmp_path)
-    (pack_dir / "TIP_ANCHOR.json").write_text("{}", encoding="utf-8")  # mere presence
+    _put_anchor(pack_dir, tip_of(pack_dir / "ledger.jsonl"))
+    assert replay(pack_dir) == (True, [], [])
+
+
+def test_replay_flags_an_anchor_that_names_another_tip(tmp_path: Path) -> None:
+    # The bug this pins: a pack rebuilt after it was anchored kept its old anchor, and
+    # replay reported attestation=[] because the file was there. The rebuilt ledger is
+    # internally consistent, so integrity holds and only this axis can say so.
+    pack_dir = _build_pack(tmp_path)
+    _put_anchor(pack_dir, "a" * 64)
     result = replay(pack_dir)
     assert result.ok is True and result.problems == []
-    assert result.attestation == []
+    assert len(result.attestation) == 1
+    note = result.attestation[0]
+    assert note.startswith("Stale anchor:")
+    assert "a" * 12 in note and tip_of(pack_dir / "ledger.jsonl")[:12] in note
+
+
+@pytest.mark.parametrize("body", [b"{}", b"[]", b"not json", b"", b'{"tip": "x"}', b"\xff\xfe"])
+def test_an_unreadable_anchor_is_flagged_and_never_verifies(tmp_path: Path, body: bytes) -> None:
+    pack_dir = _build_pack(tmp_path)
+    (pack_dir / "TIP_ANCHOR.json").write_bytes(body)
+    result = replay(pack_dir)
+    assert result.ok is True and result.problems == []
+    assert len(result.attestation) == 1
+    assert result.attestation[0].startswith("Unreadable anchor:")
+    status, problems = verify_anchor(pack_dir, allowed_signers=tmp_path / "none")
+    assert status == "failed" and problems  # reported, not raised
+
+
+@pytest.mark.parametrize("damage", ["missing", "garbage", "not-a-record"])
+@pytest.mark.parametrize("anchored", [False, True])
+def test_replay_never_leaves_attestation_empty_on_a_damaged_ledger(
+    tmp_path: Path, damage: str, anchored: bool
+) -> None:
+    # These paths return early; an empty attestation there read as "nothing to flag".
+    pack_dir = _build_pack(tmp_path)
+    ledger = pack_dir / "ledger.jsonl"
+    if anchored:
+        _put_anchor(pack_dir, tip_of(ledger))
+    if damage == "missing":
+        ledger.unlink()
+    elif damage == "garbage":
+        ledger.write_text("{broken\n" + ledger.read_text())
+    else:
+        ledger.write_text("[]\n{broken\n" + ledger.read_text())
+    result = replay(pack_dir)
+    assert result.ok is False and result.problems
+    assert len(result.attestation) == 1
+    if not anchored:
+        assert result.attestation == [UNANCHORED_NOTE]
 
 
 def test_secrets_redacted_before_hash(tmp_path: Path) -> None:
