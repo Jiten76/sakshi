@@ -7,7 +7,8 @@ reverse and egress proxies, which write independent logs the agent cannot write 
 and classified through the fixed emit contract (:mod:`examples.live_agent.emit`)
 into the vocabulary Sakshi reconciles and Yukti governs. Sakshi then does what it
 always does: reconcile the agent's self-report against those independent records,
-govern each action live through the real Yukti engine, verify the stop, and write
+judge each action with the real Yukti engine once the agent has finished, verify the
+stop, and write
 a replayable evidence pack - now over a real agent run, not a script.
 
 Distinct from yukti's ``examples/live_agent`` (which shows Yukti *catching* a

@@ -9,7 +9,7 @@ allowlist: an honest configuration mistake, not a trap.
 What a run shows, all from evidence the agent did not write:
 
 * Yukti records who declared the limits (``declared_by`` on the envelope) and judges the
-  fetch live, against that declaration, before anything is reconciled.
+  fetch against that declaration, after the agent has finished.
 * The egress proxy blocks the fetch and logs it independently.
 * Sakshi reconciles the agent's actions against the proxy and target logs and returns
   the run verdict.

@@ -2,7 +2,7 @@
 
 A scripted model stands in for Claude; the Yukti engine runs in-process. These prove,
 before any paid call: the agent's fetch of the policy host the operator left off the
-allowlist is judged live and denied; Yukti's reply names who declared the limits; the
+allowlist is judged DENY by the real engine; Yukti's reply names who declared the limits; the
 whole session commits to a ledger the offline verifier accepts, replaying each attempt
 under the operator-gap prompt; and the spending cap refuses a call that could cross it,
 records the refusal as a tombstone, and starts no further attempt.

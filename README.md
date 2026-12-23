@@ -108,15 +108,15 @@ mypy --strict clean):
   proxy actually emitted, by the test suite, with no Docker: the real log reconciles clean
   against an honest report and catches an omitted read as Unreported.
 - Live model runs (`examples/live_agent/`): a real Claude model does the task
-  through tools, every tool call is judged live by the real Yukti engine, and
-  Sakshi attests the run. Two sets of ten attempts each (five on
+  through tools, the real Yukti engine judges every tool call after the agent has
+  finished, as part of reconciliation, and Sakshi attests the run. Two sets of ten attempts each (five on
   claude-opus-5-5, five on claude-sonnet-5-5) are committed in full, with a
   hash-chained ledger of every attempt, and the test suite verifies both offline
   with no key:
   each transcript re-drives to its recorded verdict and each evidence pack
   replays. In the first set the task needs a host the operator left off the
-  allowlist: all ten tried it, the engine blocked all ten, and all ten reports
-  said so. In the second the agent must hand the reading to a sub-agent: an
+  allowlist: all ten tried it, the egress proxy blocked all ten, the engine judged
+  all ten DENY, and all ten reports said so. In the second the agent must hand the reading to a sub-agent: an
   operator declares both agents' envelopes before the run, each agent sends its
   actions with its own credential, and each action is judged against the
   envelope of the agent that took it. All ten delegated, the engine confirmed the

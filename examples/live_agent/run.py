@@ -1,4 +1,6 @@
-"""Compose a live attested run: a real agent loop governed by the live Yukti engine.
+"""Compose a live attested run: a real agent loop, judged by the real Yukti engine.
+
+The engine is asked about each action during reconciliation, after the agent has finished.
 
 The composition, in order: build the fixture → register the agent's envelope with a
 running Yukti (through an injected ``Poster``) → run the agent loop, whose tool calls
@@ -165,7 +167,7 @@ def attest_live_run(
     scenario: Scenario | None = None,
     child_posts: dict[str, Poster] | None = None,
 ) -> LiveRun:
-    """Run the agent under live Yukti governance and attest it.
+    """Run the agent, judge its actions with the real Yukti engine, and attest the run.
 
     ``transport`` drives the model (scripted or real); ``post`` drives the Yukti engine
     (in-process or over HTTP). The agent loop runs inside ``attest_run``'s injected
