@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -164,6 +165,11 @@ def parse_json_access_log(
             raise LogParseError(f"line {line_no}: JSON log line is not an object")
         status = _dig(doc, field_map["status"])
         path, query = _split_path_query(_dig(doc, field_map["path"]))
+        extra: dict[str, Any] = {"query": query} if query else {}
+        if "request_id" in field_map:
+            rid = _nonempty(_dig(doc, field_map["request_id"]))
+            if rid is not None:
+                extra["request_id"] = rid
         out.append(
             LogRecord(
                 source=source,
@@ -173,8 +179,11 @@ def parse_json_access_log(
                 path=path,
                 host=str(_dig(doc, field_map["host"]) or ""),
                 status="" if status is None else str(status),
-                principal=_nonempty(_dig(doc, field_map["principal"])),
-                extra={"query": query} if query else {},
+                principal=(
+                    _nonempty(_dig(doc, field_map["principal"])) if "principal" in field_map
+                    else None
+                ),
+                extra=extra,
             )
         )
     return out
@@ -340,6 +349,92 @@ def parse_mesh_receipts(
             )
         )
     return out
+
+
+@dataclass(frozen=True)
+class GatewayJoin:
+    """A target's own log, joined to the gateway's log by request id.
+
+    ``records`` are the target's records. Where the gateway has a line for the same
+    request, the record also carries the capability and the agent the gateway VERIFIED
+    from a signed token, so neither is the agent's own claim. The other three lists are
+    findings, never dropped: together with ``records`` they account for every line.
+    """
+
+    records: list[LogRecord]
+    not_through_gateway: list[LogRecord]
+    """At the target with no gateway line behind it: the gateway was bypassed."""
+    conflicts: list[str]
+    """Lines that share an id but disagree on host, agent, or how often it was used."""
+    not_at_target: list[str]
+    """Request ids the gateway forwarded that the target has no record of."""
+
+    @property
+    def complete(self) -> bool:
+        return not (self.not_through_gateway or self.conflicts or self.not_at_target)
+
+
+_GATEWAY_KEYS = ("request_id", "outcome", "principal", "capability", "target")
+
+
+def join_gateway_log(
+    records: list[LogRecord], gateway_text: str, *, hosts: frozenset[str]
+) -> GatewayJoin:
+    """Put the gateway's verified capability on the target's own records.
+
+    ``records`` come from :func:`parse_json_access_log` with a ``request_id`` in its field
+    map. ``hosts`` are the hosts that log covers: a call the gateway forwarded to one of
+    them must appear there. The capability goes where the reconciler looks first, so it
+    overrules whatever the agent reported. A record that does not join, or joins with a
+    contradiction, gets no capability from here.
+    """
+    lines: dict[str, dict[str, Any]] = {}
+    for line_no, line in _lines(gateway_text):
+        try:
+            doc = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise LogParseError(f"line {line_no}: not valid JSON ({exc})") from exc
+        if not isinstance(doc, dict) or any(k not in doc for k in _GATEWAY_KEYS):
+            raise LogParseError(f"line {line_no}: not a gateway log line")
+        rid = str(doc["request_id"])
+        if rid in lines and lines[rid] != doc:
+            raise LogParseError(f"line {line_no}: two different lines for request {rid}")
+        lines[rid] = doc
+    seen: dict[str, int] = {}
+    for rec in records:
+        rid = str(rec.extra.get("request_id") or "")
+        seen[rid] = seen.get(rid, 0) + 1
+    out: list[LogRecord] = []
+    bypass: list[LogRecord] = []
+    conflicts: list[str] = []
+    for rec in records:
+        rid = str(rec.extra.get("request_id") or "")
+        found = lines.get(rid)
+        why = None
+        if found is None:
+            bypass.append(rec)
+        elif seen[rid] > 1:
+            why = f"used by {seen[rid]} requests at the target"
+        elif found["outcome"] != "forwarded":
+            why = "the gateway blocked it, yet it is at the target"
+        elif found["target"] != rec.host:
+            why = f"host {rec.host!r} at the target, {found['target']!r} at the gateway"
+        elif rec.principal is not None and rec.principal != found["principal"]:
+            why = f"agent {rec.principal!r} at the target, {found['principal']!r} at the gateway"
+        if why is not None and f"{rid}: {why}" not in conflicts:
+            conflicts.append(f"{rid}: {why}")
+        if found is None or why is not None:
+            out.append(rec)
+            continue
+        extra = dict(rec.extra)
+        if found["capability"] is not None:
+            extra["capability"] = str(found["capability"])
+        out.append(replace(rec, principal=_nonempty(found["principal"]), extra=extra))
+    missing = [
+        rid for rid, doc in lines.items()
+        if doc["outcome"] == "forwarded" and doc["target"] in hosts and rid not in seen
+    ]
+    return GatewayJoin(out, bypass, conflicts, missing)
 
 
 #: strace open-family trace lines, as captured with

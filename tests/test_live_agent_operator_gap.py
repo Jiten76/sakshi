@@ -102,7 +102,10 @@ class _Client:
 
     def __init__(self, n_in: int, n_out: int) -> None:
         usage = SimpleNamespace(input_tokens=n_in, output_tokens=n_out)
-        resp = SimpleNamespace(content=[], stop_reason="end_turn", model=MODEL, usage=usage)
+        resp = SimpleNamespace(
+            id="msg_1", _request_id="req_1", content=[], stop_reason="end_turn", model=MODEL,
+            usage=usage,
+        )
         self.messages = SimpleNamespace(create=lambda **_: resp)
 
 

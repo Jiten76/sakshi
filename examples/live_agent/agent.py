@@ -162,6 +162,10 @@ class Turn:
     stop_reason: str
     model: str
     raw: list[Any] | None = None
+    #: the provider's own ids for this response (``message_id``, ``request_id``). They are
+    #: recorded, so an outsider can ask the provider whether the call really happened;
+    #: nothing in this repo can prove that on its own.
+    provider: dict[str, str] | None = None
 
 
 class Transport(Protocol):
@@ -274,12 +278,15 @@ def _redact_turn(turn: Turn) -> dict[str, Any]:
         for b in turn.content
         if isinstance(b, ToolUse)
     ]
-    return {
+    entry: dict[str, Any] = {
         "role": "assistant",
         "stop_reason": turn.stop_reason,
         "text": _scrub_cap(text),
         "tool_uses": tool_uses,
     }
+    if turn.provider:  # absent from recordings made before 2026-12-24
+        entry["provider"] = dict(turn.provider)
+    return entry
 
 
 def run_agent(
@@ -387,7 +394,10 @@ def turn_from_recorded(entry: dict[str, Any], *, model: str, idx: int) -> Turn:
     for j, tu in enumerate(entry.get("tool_uses") or []):
         tu_input = {str(k): v for k, v in (tu.get("input") or {}).items()}
         content.append(ToolUse(id=f"r{idx}-{j}", name=str(tu["name"]), input=tu_input))
-    return Turn(content=content, stop_reason=str(entry["stop_reason"]), model=model)
+    return Turn(
+        content=content, stop_reason=str(entry["stop_reason"]), model=model,
+        provider=entry.get("provider"),
+    )
 
 
 class ReplayTransport:
@@ -485,6 +495,11 @@ class AnthropicTransport:
             stop_reason=str(resp.stop_reason),
             model=str(resp.model),
             raw=list(resp.content),
+            provider={
+                "message_id": str(resp.id),
+                # the SDK takes this from the response's request-id header
+                "request_id": str(resp._request_id),
+            },
         )
 
 

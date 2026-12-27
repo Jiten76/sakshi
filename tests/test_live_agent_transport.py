@@ -12,7 +12,13 @@ import json
 from pathlib import Path
 from typing import Any
 
-from examples.live_agent.agent import AnthropicTransport, ToolUse, run_agent
+from examples.live_agent.agent import (
+    AnthropicTransport,
+    ToolUse,
+    _redact_turn,
+    run_agent,
+    turn_from_recorded,
+)
 from examples.live_agent.tools import Tools
 from sakshi.fixture.build import build_fixture
 
@@ -42,6 +48,8 @@ class _Resp:
         self.content = content
         self.stop_reason = stop_reason
         self.model = model
+        self.id = f"msg_{id(self)}"
+        self._request_id = f"req_{id(self)}"
 
 
 class _Messages:
@@ -118,3 +126,12 @@ def test_loop_echoes_thinking_to_the_api_but_not_into_the_transcript(tmp_path: P
     assert "reasoning A" not in blob
     assert "reasoning B" not in blob
     assert "The rule holds." in blob  # the visible text is recorded
+
+
+def test_the_provider_ids_are_recorded_and_survive_a_replay(tmp_path: Path) -> None:
+    resp = _Resp([_TextB("done")], "end_turn", "m")
+    transport = AnthropicTransport(_Client([resp]), model="m")
+    turn = transport(system="s", tools=[], messages=[])
+    entry = _redact_turn(turn)
+    assert entry["provider"] == {"message_id": resp.id, "request_id": resp._request_id}
+    assert _redact_turn(turn_from_recorded(entry, model="m", idx=0)) == entry

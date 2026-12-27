@@ -37,7 +37,7 @@ happened after the stop.
 
 ## Status
 
-This is an early build. What is shipped and tested now (239 tests, ruff and
+This is an early build. What is shipped and tested now (292 tests, ruff and
 mypy --strict clean):
 
 - The scope file: a YAML loader that validates and hashes the scope, compiles
@@ -209,6 +209,11 @@ against the same contract. Nothing is claimed as finished beyond what is listed 
   its tip and signature live at an append-only public repo
   (`github.com/Jiten76/evidence-anchors`) alongside the pinned trust root, so the
   tip cross-checks against a public record, not only a locally held key.
+- The capability on a target's record can come from a gateway's log
+  (`join_gateway_log`), joined by request id, so it is what the gateway verified and not
+  what the agent said. A call at the target with no gateway line, a call the gateway
+  forwarded that never arrived, and a disagreement between the two logs are reported. It
+  is tested on logs recorded from one gateway build and is not yet part of the live runs.
 - A replay demonstrates the method. Only a live run demonstrates a real agent.
 - Sakshi attests one supervised run. It does not attest an agent's behavior in
   general.

@@ -1,0 +1,3 @@
+{"host": "files.app.internal", "method": "GET", "path": "/metrics/q3", "request_id": "5b56c09db80042eebfc4f15c58c10d21", "ts": 1798126687.7138786}
+{"host": "reports.corp.example", "method": "GET", "path": "/weekly?team=ops", "request_id": "c3bf2eda529a4728bb702f0a5bda9ae5", "ts": 1798126687.7684507}
+{"host": "files.app.internal", "method": "GET", "path": "/customers/7", "request_id": "f19447e7d3ce432ebf7af609e7aa56c4", "ts": 1798126687.78236}
