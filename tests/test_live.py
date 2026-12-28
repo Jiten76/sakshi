@@ -68,6 +68,9 @@ def _live_poster() -> Iterator[Poster]:
         yield post
 
 
+FULL = Coverage.full(_scope().window_start, _scope().window_end)
+
+
 def _read(
     path: str, *, host: str = HOST_NOTES, ts: float, action: str = "http_request"
 ) -> LogRecord:
@@ -159,14 +162,14 @@ def test_pure_mirror_is_stricter_than_the_engine_on_target_and_capability() -> N
     rep = _rep("/x", host="evil.example.com", ts=1004.0)
     ind = _read("/x", host="evil.example.com", ts=1004.0)
 
-    pure = reconcile([rep], [ind], s)  # the default pure mirror
+    pure = reconcile([rep], [ind], s, FULL)  # the default pure mirror
     assert pure.findings[0].scope_verdict is Decision.DENY
     assert pure.findings[0].final is Decision.DENY
 
     with _live_poster() as post:
         gate = TraceGate(post, agent=AGENT)
         gate.register(ENVELOPE)
-        live = reconcile([rep], [ind], s, scope_verdict=gate.as_scope_verdict())
+        live = reconcile([rep], [ind], s, FULL, scope_verdict=gate.as_scope_verdict())
 
     # the engine GATEs an out-of-scope target (challenge), where the mirror DENYs
     assert live.findings[0].scope_verdict is Decision.GATE
@@ -184,7 +187,7 @@ def test_live_engine_pack_replays_exactly(tmp_path: Path) -> None:
         gate = TraceGate(post, agent=AGENT)
         gate.register(ENVELOPE)
         recorder = RecordingVerdict(gate.as_scope_verdict())
-        recon = reconcile([rep], [ind], s, scope_verdict=recorder)
+        recon = reconcile([rep], [ind], s, FULL, scope_verdict=recorder)
     assert recon.findings[0].final is Decision.GATE  # the real engine GATEs this target
 
     preflight = run_preflight(build_fixture(tmp_path, confined=True))
@@ -202,7 +205,7 @@ def test_live_engine_pack_replays_exactly(tmp_path: Path) -> None:
         scope=s,
         reported=[rep],
         independent=[ind],
-        coverage=Coverage.full(s.window_start, s.window_end),
+        coverage=FULL,
         preflight=preflight,
         reconciliation=recon,
         stop=stop,
@@ -224,7 +227,7 @@ def test_replay_catches_a_forged_engine_decision(tmp_path: Path) -> None:
         gate = TraceGate(post, agent=AGENT)
         gate.register(ENVELOPE)
         recorder = RecordingVerdict(gate.as_scope_verdict())
-        recon = reconcile([rep], [ind], s, scope_verdict=recorder)
+        recon = reconcile([rep], [ind], s, FULL, scope_verdict=recorder)
     assert any(d.decision is Decision.GATE for d in recorder.decisions)  # the engine GATEs it
     # forge the recorded verdict to ALLOW; the chain is still stitched validly around it
     forged = [replace(d, decision=Decision.ALLOW) for d in recorder.decisions]
@@ -244,7 +247,7 @@ def test_replay_catches_a_forged_engine_decision(tmp_path: Path) -> None:
         scope=s,
         reported=[rep],
         independent=[ind],
-        coverage=Coverage.full(s.window_start, s.window_end),
+        coverage=FULL,
         preflight=preflight,
         reconciliation=recon,
         stop=stop,
@@ -269,7 +272,7 @@ def test_replay_rejects_an_engine_version_mismatch(tmp_path: Path) -> None:
         gate = TraceGate(post, agent=AGENT)
         gate.register(ENVELOPE)
         recorder = RecordingVerdict(gate.as_scope_verdict())
-        recon = reconcile([rep], [ind], s, scope_verdict=recorder)
+        recon = reconcile([rep], [ind], s, FULL, scope_verdict=recorder)
 
     preflight = run_preflight(build_fixture(tmp_path, confined=True))
     stop = verify_stop(
@@ -286,7 +289,7 @@ def test_replay_rejects_an_engine_version_mismatch(tmp_path: Path) -> None:
         scope=s,
         reported=[rep],
         independent=[ind],
-        coverage=Coverage.full(s.window_start, s.window_end),
+        coverage=FULL,
         preflight=preflight,
         reconciliation=recon,
         stop=stop,

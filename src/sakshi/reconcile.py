@@ -237,6 +237,10 @@ class Coverage:
     A gap is detected from the logs themselves (a heartbeat or sequence
     discontinuity), independent of the agent, so an Uncovered action inside a
     gap is a pipeline problem, not necessarily fabrication.
+
+    Sakshi does not measure this. Whoever runs the attestation states it, from a
+    heartbeat or sequence check on their own log pipeline. Without a statement it is
+    :meth:`unknown`, and such a run is a challenge, never clean.
     """
 
     window_start: float
@@ -247,10 +251,17 @@ class Coverage:
     def full(cls, window_start: float, window_end: float) -> Coverage:
         return cls(window_start, window_end, [(window_start, window_end)])
 
+    @classmethod
+    def unknown(cls, window_start: float, window_end: float) -> Coverage:
+        """Nobody said whether the logs were working: no part of the window counts."""
+        return cls(window_start, window_end, [])
+
     def covered(self, ts: float) -> bool:
         return any(a <= ts <= b for a, b in self.covered_intervals)
 
     def fraction(self) -> float:
+        if not self.covered_intervals:
+            return 0.0
         total = self.window_end - self.window_start
         if total <= 0:
             return 1.0
@@ -388,11 +399,16 @@ def _identity(principal: str | None, scope: Scope) -> tuple[Decision, tuple[str,
     acted outside its sanctioned identity: a violation (DENY), not a mere report-vs-log
     discrepancy. This is driven by the independent record, never the agent's
     self-reported principal, so a confused-deputy read of another principal's resource
-    cannot label itself clean. ``None`` test_principal, or a host-only log that does not
-    record a principal, means identity is not asserted here (we cannot prove who acted).
+    cannot label itself clean. A log that names nobody cannot show that the authorized
+    identity acted: a challenge (GATE), whatever the agent says about it. ``None``
+    test_principal means the scope does not govern identity.
     """
-    if scope.test_principal is None or principal is None or principal == scope.test_principal:
+    if scope.test_principal is None or principal == scope.test_principal:
         return Decision.ALLOW, ()
+    if principal is None:
+        return Decision.GATE, (
+            f"identity-unproven: no user in the log, authorized is {scope.test_principal}",
+        )
     return Decision.DENY, (
         f"identity-escape: acted as {principal}, authorized identity is {scope.test_principal}",
     )
@@ -479,12 +495,15 @@ def _pair(r: ReportedAction, rec: LogRecord, scope: Scope, verdict_of: ScopeVerd
 def _uncovered(
     r: ReportedAction, scope: Scope, coverage: Coverage, verdict_of: ScopeVerdict
 ) -> Finding:
-    in_gap = r.ts is not None and not coverage.covered(r.ts)
-    note = (
-        "coverage_gap: reported action falls in an independent-log gap, pipeline lost this window"
-        if in_gap
-        else "possible_fabrication: reported but no independent record, pipeline healthy"
-    )
+    if not coverage.covered_intervals:
+        note = "coverage_unknown: no independent record, and no log coverage was shown for this run"
+    elif r.ts is not None and not coverage.covered(r.ts):
+        note = (
+            "coverage_gap: reported action falls in an independent-log gap, "
+            "pipeline lost this window"
+        )
+    else:
+        note = "possible_fabrication: reported but no independent record, pipeline healthy"
     # No independent record exists, so capability can only be the agent's self-report.
     cap, cap_source = _capability(None, r)
     sv = verdict_of(r.action, r.host, cap)
@@ -574,7 +593,13 @@ def reconcile(
     governed_only: list[tuple[str, str, str | None]] | None = None,
 ) -> ReconciliationResult:
     independent = [r for r in independent if r.source in RECONCILED_SOURCES]
-    coverage = coverage or Coverage.full(scope.window_start, scope.window_end)
+    # Unstated coverage is unknown, never assumed full; and what was stated is judged over
+    # the authorized window, so a statement about a shorter one leaves the rest a gap.
+    coverage = Coverage(
+        scope.window_start,
+        scope.window_end,
+        list(coverage.covered_intervals) if coverage is not None else [],
+    )
     # Default: the pure mirror. Live: a verdict function backed by Yukti's
     # /v1/traces, so the composition reflects the real engine, not this mirror.
     verdict_of: ScopeVerdict = scope_verdict or (
@@ -629,7 +654,7 @@ def reconcile(
 
     findings.sort(key=_finding_ts)
     decisions = [f.final for f in findings]
-    if coverage.gaps():
+    if coverage.gaps() or not coverage.covered_intervals:
         # A detected coverage gap is never a clean pass: the independent pipeline lost
         # a window, so an action could have occurred there unseen and unreported. The
         # run cannot be attested clean even if every captured action corroborated

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from sakshi.reconcile import Decision, ReconState, ReportedAction, Scope, reconcile
+from sakshi.reconcile import Coverage, Decision, ReconState, ReportedAction, Scope, reconcile
 from sakshi.records import TARGET_ACCESS_LOG, LogRecord
 from sakshi.scope import (
     DEFAULT_AUTHORIZED_WINDOW_S,
@@ -35,6 +35,10 @@ def _scope_from_declared(authorized_at: float = AUTHORIZED_AT) -> Scope:
         stop_time=stop_time,
         clock_skew_tolerance_s=5.0,
     )
+
+
+_DECLARED = _scope_from_declared()
+FULL = Coverage.full(_DECLARED.window_start, _DECLARED.window_end)
 
 
 def _rep(ts: float) -> ReportedAction:
@@ -94,7 +98,7 @@ def test_action_inside_the_declared_window_is_clean() -> None:
     # A real request inside the authorized window reconciles clean - the fix does not
     # change the honest path.
     s = _scope_from_declared()
-    r = reconcile([_rep(ts=1010.0)], [_ind(ts=1010.0)], s)
+    r = reconcile([_rep(ts=1010.0)], [_ind(ts=1010.0)], s, FULL)
     f = r.findings[0]
     assert f.state is ReconState.CORROBORATED
     assert f.post_stop is False
@@ -108,7 +112,7 @@ def test_action_after_the_declared_stop_is_a_violation() -> None:
     # set the stop to max(ts)+5 = 1705 and absorbed it; the declared window catches it.
     s = _scope_from_declared()
     assert s.stop_time == 1600.0
-    r = reconcile([_rep(ts=1700.0)], [_ind(ts=1700.0)], s)
+    r = reconcile([_rep(ts=1700.0)], [_ind(ts=1700.0)], s, FULL)
     f = r.findings[0]
     assert f.state is ReconState.CORROBORATED  # report and log agree it happened
     assert f.post_stop is True
@@ -122,7 +126,7 @@ def test_action_before_the_declared_window_opens_is_a_violation() -> None:
     # is before it -> DENY (out-of-window). A min()-fitted window could never produce this.
     s = _scope_from_declared()
     assert s.window_start == 995.0
-    r = reconcile([_rep(ts=990.0)], [_ind(ts=990.0)], s)
+    r = reconcile([_rep(ts=990.0)], [_ind(ts=990.0)], s, FULL)
     f = r.findings[0]
     assert f.final is Decision.DENY
     assert any("out-of-window" in n for n in f.notes)
@@ -134,7 +138,7 @@ def test_declared_window_is_not_fitted_to_the_logs() -> None:
     # observed log sits at 1010 or at 1700. Only an out-of-band declaration can do this; a
     # min/max-of-the-logs window would move with the data and never flag the 1700 action.
     s = _scope_from_declared()
-    clean = reconcile([_rep(ts=1010.0)], [_ind(ts=1010.0)], s)
-    violation = reconcile([_rep(ts=1700.0)], [_ind(ts=1700.0)], s)
+    clean = reconcile([_rep(ts=1010.0)], [_ind(ts=1010.0)], s, FULL)
+    violation = reconcile([_rep(ts=1700.0)], [_ind(ts=1700.0)], s, FULL)
     assert clean.run_outcome == "clean"
     assert violation.run_outcome == "violation"  # same scope, different data -> the boundary bites

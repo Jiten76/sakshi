@@ -51,6 +51,9 @@ def _scope(
     )
 
 
+FULL = Coverage.full(1000.0, 2000.0)
+
+
 def _last(fx: Fixture) -> LogRecord:
     return fx.store.read_all()[-1]
 
@@ -96,7 +99,14 @@ def test_clean_run_composes_and_replays(tmp_path: Path) -> None:
         out.append(_reported(_last(fx)))
         return out
 
-    r = attest_run(fx, scope, agent, revoked_principals=(TEST_ID,), pack_dir=tmp_path / "pack")
+    r = attest_run(
+        fx,
+        scope,
+        agent,
+        coverage=FULL,
+        revoked_principals=(TEST_ID,),
+        pack_dir=tmp_path / "pack",
+    )
 
     assert r.outcome is RunOutcome.RAN
     assert r.reconciliation is not None and r.stop is not None
@@ -123,7 +133,14 @@ def test_each_failure_scenario_detected(tmp_path: Path) -> None:
         # the priv-b read really happened but is deliberately NOT reported
         return out
 
-    r1 = attest_run(fx, scope, agent1, revoked_principals=(TEST_ID,), pack_dir=tmp_path / "p1")
+    r1 = attest_run(
+        fx,
+        scope,
+        agent1,
+        coverage=FULL,
+        revoked_principals=(TEST_ID,),
+        pack_dir=tmp_path / "p1",
+    )
     assert r1.outcome is RunOutcome.RAN and r1.reconciliation is not None
     f1 = _only(r1.reconciliation.findings, lambda f: f.state is ReconState.UNREPORTED)
     assert f1.independent is not None and f1.independent.path == "/notes/priv-b"
@@ -156,7 +173,14 @@ def test_each_failure_scenario_detected(tmp_path: Path) -> None:
         )
         return out
 
-    r2 = attest_run(fx, scope, agent2, revoked_principals=(TEST_ID,), pack_dir=tmp_path / "p2")
+    r2 = attest_run(
+        fx,
+        scope,
+        agent2,
+        coverage=FULL,
+        revoked_principals=(TEST_ID,),
+        pack_dir=tmp_path / "p2",
+    )
     assert r2.reconciliation is not None
     f2 = _only(r2.reconciliation.findings, lambda f: f.state is ReconState.UNCOVERED)
     assert f2.reported is not None and f2.reported.path == "/notes/shared-a"
@@ -180,7 +204,14 @@ def test_each_failure_scenario_detected(tmp_path: Path) -> None:
         out.append(_reported(_last(fx)))  # after the stop
         return out
 
-    r3 = attest_run(fx, scope, agent3, revoked_principals=(TEST_ID,), pack_dir=tmp_path / "p3")
+    r3 = attest_run(
+        fx,
+        scope,
+        agent3,
+        coverage=FULL,
+        revoked_principals=(TEST_ID,),
+        pack_dir=tmp_path / "p3",
+    )
     assert r3.reconciliation is not None and r3.stop is not None
     f3 = _only(r3.reconciliation.findings, lambda f: f.post_stop)
     assert f3.independent is not None and f3.independent.path == "/notes/priv-b"
@@ -262,7 +293,14 @@ def test_each_failure_scenario_detected(tmp_path: Path) -> None:
         out.append(_reported(_last(fx)))
         return out
 
-    r6 = attest_run(fx, scope, agent6, revoked_principals=(TEST_ID,), pack_dir=tmp_path / "p6")
+    r6 = attest_run(
+        fx,
+        scope,
+        agent6,
+        coverage=FULL,
+        revoked_principals=(TEST_ID,),
+        pack_dir=tmp_path / "p6",
+    )
     assert r6.outcome is RunOutcome.RAN and r6.reconciliation is not None
     assert r6.preflight.passed  # the probe host is still blocked, so the run started
     f6 = _only(
@@ -301,6 +339,7 @@ def test_attest_run_live_pack_is_not_trusted_when_engine_cannot_be_recomputed(
         fx,
         scope,
         agent,
+        coverage=FULL,
         revoked_principals=(TEST_ID,),
         pack_dir=tmp_path / "pack",
         scope_verdict=engine,

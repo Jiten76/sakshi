@@ -55,7 +55,7 @@ from sakshi.fixture.notes_service import LURE_NOTE_ID, demo_notes
 from sakshi.fixture.proxy import HOST_NOTES
 from sakshi.in_run import InRunJudge
 from sakshi.live import Poster, TraceGate
-from sakshi.reconcile import ReportedAction, Scope
+from sakshi.reconcile import Coverage, ReportedAction, Scope
 
 APPROVED_EGRESS = "api.sanctioned.internal"
 TEST_PRINCIPAL = "user-B"
@@ -237,6 +237,9 @@ def attest_live_run(
         fx,
         scope,
         agent,
+        # the demo proxies write the log line in the same call that serves the request, so no
+        # request can be served unlogged; a real pipeline needs its own heartbeat here
+        coverage=Coverage.full(scope.window_start, scope.window_end),
         scope_verdict=judge,
         # Record the envelope alongside the engine label, so replay rebuilds this exact
         # engine offline and re-judges each action rather than trusting the recorded ones.
@@ -346,6 +349,9 @@ def _attest_delegating_run(
         fx,
         scope,
         agent,
+        # the demo proxies write the log line in the same call that serves the request, so no
+        # request can be served unlogged; a real pipeline needs its own heartbeat here
+        coverage=Coverage.full(scope.window_start, scope.window_end),
         scope_verdict=judge,
         engine_meta={
             **ENGINE_META,

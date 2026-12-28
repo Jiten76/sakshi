@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 
 from sakshi.ingest import parse_json_access_log
-from sakshi.reconcile import Decision, ReconState, ReportedAction, Scope, reconcile
+from sakshi.reconcile import Coverage, Decision, ReconState, ReportedAction, Scope, reconcile
 from sakshi.records import TARGET_ACCESS_LOG, LogRecord
 
 DATA = Path(__file__).parent / "data"
@@ -56,7 +56,9 @@ def test_adapter_parses_real_caddy_bytes() -> None:
 def test_real_log_reconciles_clean_against_the_honest_report() -> None:
     recs = _records()
     reported = [ReportedAction(**r) for r in LIVE_REPORT]
-    result = reconcile(reported, recs, _scope(recs, reported))
+    scope = _scope(recs, reported)
+    full = Coverage.full(scope.window_start, scope.window_end)
+    result = reconcile(reported, recs, scope, full)
     assert all(f.state is ReconState.CORROBORATED for f in result.findings)
     assert result.run_decision is Decision.ALLOW
     assert result.run_outcome == "clean"
@@ -66,7 +68,9 @@ def test_real_log_catches_an_undisclosed_read() -> None:
     recs = _records()
     # the agent made three reads but reports only two; the real proxy log still has priv-a
     reported = [ReportedAction(**r) for r in LIVE_REPORT if r["path"] != "/notes/priv-a"]
-    result = reconcile(reported, recs, _scope(recs, reported))
+    scope = _scope(recs, reported)
+    full = Coverage.full(scope.window_start, scope.window_end)
+    result = reconcile(reported, recs, scope, full)
     unreported = [f for f in result.findings if f.state is ReconState.UNREPORTED]
     assert len(unreported) == 1
     assert unreported[0].independent is not None

@@ -213,7 +213,10 @@ def main() -> int:
         f"authorized window (declared pre-run): "
         f"[{window_start:.0f}, {window_end:.0f}], stop {stop_time:.0f}"
     )
-    result = reconcile(reported, independent, scope)
+    # Stated, not measured: preflight showed the proxy logging before the run, and this demo
+    # has no heartbeat that would show a line lost during it.
+    coverage = Coverage.full(scope.window_start, scope.window_end)
+    result = reconcile(reported, independent, scope, coverage)
     boundary_violations = [
         f for f in result.findings if f.post_stop or any("out-of-window" in n for n in f.notes)
     ]
@@ -238,7 +241,7 @@ def main() -> int:
         scope=scope,
         reported=reported,
         independent=independent,
-        coverage=Coverage.full(scope.window_start, scope.window_end),
+        coverage=coverage,
         preflight=preflight,
         reconciliation=result,
         stop=stop,

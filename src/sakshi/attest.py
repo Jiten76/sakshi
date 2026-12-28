@@ -109,6 +109,9 @@ def attest_run(
     engine before each action. Its recorded answers, times and agents go into the pack.
     With any other verdict the engine is asked during reconciliation, after the run, and
     the pack carries no decision times.
+
+    ``coverage`` is the caller's statement of when the independent logs were recording.
+    Without it the run cannot be clean: empty logs look the same as an idle agent.
     """
     pf = run_preflight(fx)
     if not pf.passed:
@@ -124,7 +127,7 @@ def attest_run(
     # into the run. None (the default) means a pure/legacy run with no such actions.
     governed_only = list(collect_governed_only()) if collect_governed_only is not None else []
 
-    cov = coverage or Coverage.full(scope.window_start, scope.window_end)
+    cov = coverage or Coverage.unknown(scope.window_start, scope.window_end)
     # Record the engine's decisions only when a live engine governs the run, so a
     # mirror run writes no engine_decisions record and its pack is unchanged.
     recorder: InRunJudge | RecordingVerdict | None

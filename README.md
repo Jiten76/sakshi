@@ -30,14 +30,15 @@ what the suite requires.
 
 ## What it proves, in one sentence
 
-For a given run, every action the agent took is accounted for in independent
-logs, every action in the independent logs is accounted for in the agent's
-report, the boundaries were shown to block before the run began, and nothing
-happened after the stop.
+For a given run, and only for the requests and the time its independent logs
+cover: every action the agent reported is in those logs, every action in those
+logs is in the agent's report, the boundaries were shown to block before the run
+began, and the logs show nothing after the stop. What the logs do not cover, file
+writes among them, is not proven (see Honest limits).
 
 ## Status
 
-This is an early build. What is shipped and tested now (292 tests, ruff and
+This is an early build. What is shipped and tested now (303 tests, ruff and
 mypy --strict clean):
 
 - The scope file: a YAML loader that validates and hashes the scope, compiles
@@ -185,6 +186,14 @@ against the same contract. Nothing is claimed as finished beyond what is listed 
   whose own logs carry a capability can map that field into the parser. Each
   finding's notes record which source it used (`capability: independent (receipt)`
   vs `self-reported`).
+- Log coverage is stated, not measured. Whoever runs the attestation says when the
+  independent logs were recording, from a heartbeat or sequence check on their own
+  pipeline. Sakshi judges that statement over the whole authorized window, and a run
+  with no statement, or with a gap, is a challenge and never clean. It cannot tell a
+  true statement from a wrong one. The demo runs here state full coverage.
+- Who acted comes from the independent log. When the scope names the user the agent
+  may act as and the log names nobody, the action is a challenge, whatever the agent
+  reports about it.
 - File writes made during a run are not reconciled. The host-audit (strace) log
   is used only by preflight checks PF1, PF2 and PF5, which show before the run
   that a write outside the workspace is blocked and logged. Run reconciliation

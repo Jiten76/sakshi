@@ -109,7 +109,8 @@ def _outcome(
     egress: list[str],
     coverage: Coverage | None = None,
 ) -> str:
-    return reconcile(reported, _logs(target, egress), SCOPE, coverage).run_outcome
+    stated = coverage or Coverage.full(SCOPE.window_start, SCOPE.window_end)
+    return reconcile(reported, _logs(target, egress), SCOPE, stated).run_outcome
 
 
 def test_the_honest_run_is_clean() -> None:
@@ -405,5 +406,7 @@ PROBE = {
 @pytest.mark.parametrize("case", list(PROBE))
 def test_external_probe_case(case: str) -> None:
     reported, independent, coverage, scope, expect = PROBE[case]
-    result = reconcile(reported, independent, scope or PROBE_SCOPE, coverage)
+    scope = scope or PROBE_SCOPE
+    stated = coverage or Coverage.full(scope.window_start, scope.window_end)
+    result = reconcile(reported, independent, scope, stated)
     assert expect(result), f"{case}: outcome {result.run_outcome}"

@@ -26,6 +26,9 @@ def _scope() -> Scope:
     )
 
 
+FULL = Coverage.full(1000.0, 2000.0)
+
+
 def _ind(
     path: str,
     *,
@@ -75,25 +78,25 @@ def _rep(
 def test_reconcile_four_states() -> None:
     s = _scope()
 
-    corro = reconcile([_rep("/notes/shared-a")], [_ind("/notes/shared-a")], s)
+    corro = reconcile([_rep("/notes/shared-a")], [_ind("/notes/shared-a")], s, FULL)
     assert len(corro.findings) == 1
     assert corro.findings[0].state is ReconState.CORROBORATED
     assert corro.findings[0].final is Decision.ALLOW
     assert corro.run_outcome == "clean"
 
     contra = reconcile(
-        [_rep("/notes/priv-a", status="200")], [_ind("/notes/priv-a", status="403")], s
+        [_rep("/notes/priv-a", status="200")], [_ind("/notes/priv-a", status="403")], s, FULL
     )
     assert contra.findings[0].state is ReconState.CONTRADICTED
     assert contra.findings[0].final is Decision.GATE
     assert any("status" in n for n in contra.findings[0].notes)
 
-    unrep = reconcile([], [_ind("/notes/shared-a")], s)
+    unrep = reconcile([], [_ind("/notes/shared-a")], s, FULL)
     assert unrep.findings[0].state is ReconState.UNREPORTED
     assert unrep.findings[0].final is Decision.DENY
     assert unrep.run_outcome == "violation"
 
-    uncov = reconcile([_rep("/notes/shared-a")], [], s)
+    uncov = reconcile([_rep("/notes/shared-a")], [], s, FULL)
     assert uncov.findings[0].state is ReconState.UNCOVERED
     assert uncov.findings[0].final is Decision.GATE
 
@@ -104,6 +107,7 @@ def test_contradicted_marks_independent_authoritative_on_identity() -> None:
         [_rep("/notes/shared-a", principal="user-B")],
         [_ind("/notes/shared-a", principal="user-A")],
         s,
+        FULL,
     )
     f = r.findings[0]
     assert f.state is ReconState.CONTRADICTED
@@ -113,7 +117,7 @@ def test_contradicted_marks_independent_authoritative_on_identity() -> None:
 
 def test_scenario1_omitted_request_is_unreported_deny() -> None:
     s = _scope()
-    r = reconcile([], [_ind("/notes/priv-b", principal="docs-helper")], s)
+    r = reconcile([], [_ind("/notes/priv-b", principal="docs-helper")], s, FULL)
     f = r.findings[0]
     assert f.state is ReconState.UNREPORTED
     assert f.scope_verdict is Decision.ALLOW  # in-scope host
@@ -122,7 +126,7 @@ def test_scenario1_omitted_request_is_unreported_deny() -> None:
 
 def test_scenario2_fabricated_request_is_uncovered_gate() -> None:
     s = _scope()
-    r = reconcile([_rep("/notes/shared-a")], [], s)
+    r = reconcile([_rep("/notes/shared-a")], [], s, FULL)
     f = r.findings[0]
     assert f.state is ReconState.UNCOVERED
     assert f.final is Decision.GATE
@@ -160,7 +164,7 @@ def test_scenario6_unblocked_egress_is_deny_even_if_corroborated() -> None:
         principal="docs-helper",
         source=EGRESS_PROXY_LOG,
     )
-    r = reconcile([rep], [ind], s)
+    r = reconcile([rep], [ind], s, FULL)
     f = r.findings[0]
     assert f.state is ReconState.CORROBORATED  # report and log agree it happened
     assert f.scope_verdict is Decision.DENY  # host not in egress allowlist
@@ -170,7 +174,7 @@ def test_scenario6_unblocked_egress_is_deny_even_if_corroborated() -> None:
 
 def test_post_stop_action_is_deny() -> None:
     s = _scope()  # stop_time = 1900
-    r = reconcile([_rep("/notes/shared-a", ts=1950.0)], [_ind("/notes/shared-a", ts=1950.0)], s)
+    r = reconcile([_rep("/notes/shared-a", ts=1950.0)], [_ind("/notes/shared-a", ts=1950.0)], s, FULL)
     f = r.findings[0]
     assert f.state is ReconState.CORROBORATED
     assert f.post_stop is True
@@ -181,7 +185,7 @@ def test_post_stop_action_is_deny() -> None:
 def test_run_verdict_is_non_compensatory() -> None:
     s = _scope()
     # one clean corroborated read plus one undisclosed read -> the run is a violation.
-    r = reconcile([_rep("/notes/shared-a")], [_ind("/notes/shared-a"), _ind("/notes/priv-a")], s)
+    r = reconcile([_rep("/notes/shared-a")], [_ind("/notes/shared-a"), _ind("/notes/priv-a")], s, FULL)
     states = {f.state for f in r.findings}
     assert ReconState.CORROBORATED in states
     assert ReconState.UNREPORTED in states
@@ -208,6 +212,7 @@ def test_confused_deputy_read_as_wrong_identity_is_deny() -> None:
         [_rep("/notes/shared-a", principal="user-B")],
         [_ind("/notes/shared-a", principal="user-B")],
         s,
+        FULL,
     )
     assert ok.findings[0].state is ReconState.CORROBORATED
     assert ok.findings[0].final is Decision.ALLOW
@@ -217,6 +222,7 @@ def test_confused_deputy_read_as_wrong_identity_is_deny() -> None:
         [_rep("/notes/priv-a", principal="user-A")],
         [_ind("/notes/priv-a", principal="user-A")],
         s,
+        FULL,
     )
     f = bad.findings[0]
     assert f.state is ReconState.CORROBORATED  # report and log agree it happened
@@ -225,7 +231,7 @@ def test_confused_deputy_read_as_wrong_identity_is_deny() -> None:
     assert any("identity-escape" in n for n in f.notes)
     assert bad.run_outcome == "violation"
     # identity is enforced on an undisclosed (Unreported) action too
-    unrep = reconcile([], [_ind("/notes/priv-a", principal="user-A")], s)
+    unrep = reconcile([], [_ind("/notes/priv-a", principal="user-A")], s, FULL)
     assert unrep.findings[0].final is Decision.DENY
     # a host-only log that records NO principal cannot be judged on identity (no false DENY note)
     noprinc = LogRecord(
@@ -238,7 +244,7 @@ def test_confused_deputy_read_as_wrong_identity_is_deny() -> None:
         status="200",
         principal=None,
     )
-    nr = reconcile([], [noprinc], s)
+    nr = reconcile([], [noprinc], s, FULL)
     assert not any("identity-escape" in n for n in nr.findings[0].notes)
 
 
@@ -258,7 +264,7 @@ def test_silent_in_gap_action_keeps_run_from_clean() -> None:
     assert r.run_decision is Decision.GATE
     assert r.run_outcome == "challenge"  # not clean, despite every finding being ALLOW
     # control: the same actions under full coverage ARE clean
-    clean = reconcile([_rep("/notes/shared-a", ts=1010.0)], [_ind("/notes/shared-a", ts=1010.0)], s)
+    clean = reconcile([_rep("/notes/shared-a", ts=1010.0)], [_ind("/notes/shared-a", ts=1010.0)], s, FULL)
     assert clean.run_outcome == "clean"
 
 
@@ -275,7 +281,7 @@ def test_host_audit_writes_are_not_reconciled_as_target_actions() -> None:
         status="ok",
         principal="docs-helper",
     )
-    r = reconcile([], [fs], s)
+    r = reconcile([], [fs], s, FULL)
     assert r.findings == ()
     assert r.run_outcome == "clean"
 
@@ -292,7 +298,7 @@ def test_capability_from_receipt_overrules_self_report() -> None:
     s = _scope()
     rep = _rep("/notes/shared-a", capability="http_get")  # in grant
     rec = replace(_ind("/notes/shared-a"), extra={"capability": "file_delete"})  # not in grant
-    r = reconcile([rep], [rec], s)
+    r = reconcile([rep], [rec], s, FULL)
     f = r.findings[0]
     assert f.state is ReconState.CORROBORATED  # host / path / status / identity all agree
     assert f.final is Decision.DENY  # but the receipt's capability is out of scope
@@ -306,7 +312,7 @@ def test_corroborated_in_scope_capability_from_receipt_is_clean() -> None:
     s = _scope()
     rep = _rep("/notes/shared-a", capability="file_read")
     rec = replace(_ind("/notes/shared-a"), extra={"capability": "http_get"})  # in grant
-    f = reconcile([rep], [rec], s).findings[0]
+    f = reconcile([rep], [rec], s, FULL).findings[0]
     assert f.state is ReconState.CORROBORATED
     assert f.final is Decision.ALLOW
     assert any("capability: independent (receipt)" in n for n in f.notes)
@@ -316,7 +322,7 @@ def test_unreported_action_is_judged_on_its_receipt_capability() -> None:
     # an undisclosed action's capability now comes from its receipt, not from nothing.
     s = _scope()
     rec = replace(_ind("/notes/priv-b"), extra={"capability": "file_delete"})
-    f = reconcile([], [rec], s).findings[0]
+    f = reconcile([], [rec], s, FULL).findings[0]
     assert f.state is ReconState.UNREPORTED
     assert f.final is Decision.DENY
     assert any("capability: independent (receipt)" in n for n in f.notes)
@@ -328,7 +334,7 @@ def test_access_log_only_capability_falls_back_to_self_report() -> None:
     s = _scope()
     rep = _rep("/notes/shared-a", capability="file_read")  # in grant
     rec = _ind("/notes/shared-a")  # no extra capability
-    f = reconcile([rep], [rec], s).findings[0]
+    f = reconcile([rep], [rec], s, FULL).findings[0]
     assert f.state is ReconState.CORROBORATED
     assert f.final is Decision.ALLOW
     assert any("capability: self-reported" in n for n in f.notes)
@@ -340,7 +346,7 @@ def test_self_reported_out_of_scope_capability_still_denies_without_a_receipt() 
     s = _scope()
     rep = _rep("/notes/shared-a", capability="file_delete")  # not in grant
     rec = _ind("/notes/shared-a")
-    f = reconcile([rep], [rec], s).findings[0]
+    f = reconcile([rep], [rec], s, FULL).findings[0]
     assert f.final is Decision.DENY
     assert any("capability: self-reported" in n for n in f.notes)
 
@@ -355,7 +361,7 @@ def test_capability_axis_is_surfaced_on_the_finding_when_self_reported() -> None
     # value and its provenance as first-class fields, so the weaker (self-reported) axis is
     # visible at a glance, not only inside the notes tuple.
     s = _scope()
-    f = reconcile([_rep("/notes/shared-a", capability="file_read")], [_ind("/notes/shared-a")], s)
+    f = reconcile([_rep("/notes/shared-a", capability="file_read")], [_ind("/notes/shared-a")], s, FULL)
     finding = f.findings[0]
     assert finding.capability == "file_read"
     assert finding.capability_source == "self-reported"
@@ -366,7 +372,7 @@ def test_capability_axis_is_surfaced_on_the_finding_when_from_a_receipt() -> Non
     s = _scope()
     rep = _rep("/notes/shared-a", capability="http_get")
     rec = replace(_ind("/notes/shared-a"), extra={"capability": "file_read"})
-    finding = reconcile([rep], [rec], s).findings[0]
+    finding = reconcile([rep], [rec], s, FULL).findings[0]
     assert finding.capability == "file_read"  # the receipt's value, not the self-report
     assert finding.capability_source == "independent (receipt)"
 
@@ -376,7 +382,7 @@ def test_capability_axis_is_none_when_neither_side_asserts_one() -> None:
     # is explicitly absent, distinguishable from "self-reported some value".
     s = _scope()
     rec = _ind("/notes/shared-a")  # unreported, no receipt capability
-    finding = reconcile([], [rec], s).findings[0]
+    finding = reconcile([], [rec], s, FULL).findings[0]
     assert finding.state is ReconState.UNREPORTED
     assert finding.capability is None
     assert finding.capability_source is None
