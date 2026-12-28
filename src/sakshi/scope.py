@@ -6,7 +6,8 @@ hashed before the run. It compiles to exactly the five-key dict Yukti's
 capability_grant); Yukti fills its other envelope fields fail-safe (empty grants,
 identity creation off). The window, stop condition, and limits have no envelope
 field in Yukti yet (portfolio roadmap enhance 13), so they are carried here for the reconciler and
-stop-verifier.
+stop-verifier. A limit is enforced or the file is refused: a limit nobody checks is never
+accepted in silence.
 
 An invalid scope is rejected here, at compile, not at run: a missing required
 field, an empty capability grant (which would sanction nothing), an unknown stop
@@ -25,8 +26,10 @@ from typing import Any
 import yaml
 
 from sakshi.reconcile import Scope
+from sakshi.records import KNOWN_SOURCES
 
 _STOP_CONDITIONS = frozenset({"on_signal", "at_end", "after_n_actions"})
+_LIMITS = frozenset({"max_requests", "max_rate_per_min"})
 
 #: How long after launch a live, on-demand run is authorized to act, by default. A live
 #: harness that boots the sandbox on demand has no calendar window in a static scope file;
@@ -87,6 +90,7 @@ class ScopeFile:
     clock_skew_tolerance_s: float
     correlation_window_s: float
     max_requests: int | None
+    max_rate_per_min: int | None
     run_id: str | None
     redact_keys: tuple[str, ...]
     sha256: str
@@ -114,6 +118,9 @@ class ScopeFile:
             correlation_window_s=self.correlation_window_s,
             test_principal=self.test_principal,
             supervisor=self.supervisor,
+            max_requests=self.max_requests,
+            max_rate_per_min=self.max_rate_per_min,
+            redact_keys=list(self.redact_keys),
         )
 
 
@@ -136,6 +143,15 @@ def _str_list(v: Any, label: str, *, allow_empty: bool = False) -> list[str]:
     if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
         raise ScopeError(f"{label} must be a list of strings")
     return list(v)
+
+
+def _limit(limits: dict[str, Any], key: str) -> int | None:
+    v = limits.get(key)
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise ScopeError(f"limits.{key} must be a whole number above zero, got {v!r}")
+    return v
 
 
 def _epoch(ts: str, label: str) -> float:
@@ -207,10 +223,19 @@ def parse_scope(text: str) -> ScopeFile:
     stop_time = window_end
 
     limits = _mapping(s, "limits", required=False)
-    mr = limits.get("max_requests")
-    max_requests = int(mr) if mr is not None else None
+    unknown = sorted(set(limits) - _LIMITS)
+    if unknown:
+        raise ScopeError(f"limits {unknown} are not enforced; supported: {sorted(_LIMITS)}")
+    max_requests = _limit(limits, "max_requests")
+    max_rate_per_min = _limit(limits, "max_rate_per_min")
+    if condition == "after_n_actions" and max_requests is None:
+        raise ScopeError("stop.condition after_n_actions needs limits.max_requests")
 
     evidence = _mapping(s, "evidence", required=False)
+    sources = _str_list(evidence.get("sources"), "evidence.sources", allow_empty=True)
+    unread = sorted(set(sources) - KNOWN_SOURCES)
+    if unread:
+        raise ScopeError(f"evidence.sources {unread} are not logs Sakshi can judge")
     redact_keys = tuple(_str_list(evidence.get("redact"), "evidence.redact", allow_empty=True))
 
     run_id = run.get("run_id")
@@ -233,6 +258,7 @@ def parse_scope(text: str) -> ScopeFile:
         clock_skew_tolerance_s=tol,
         correlation_window_s=corr,
         max_requests=max_requests,
+        max_rate_per_min=max_rate_per_min,
         run_id=run_id,
         redact_keys=redact_keys,
         sha256=sha,

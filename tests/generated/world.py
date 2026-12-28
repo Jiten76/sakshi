@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote, quote_plus, unquote_to_bytes
+from urllib.parse import quote, quote_plus
 
 T0, WINDOW, STOP = 1_765_000_000.0, 600.0, 500.0
 TARGETS = ("notes.app.internal", "costs.app.internal")
@@ -508,5 +508,3 @@ def judge(w: World) -> tuple[str, list[str]]:
         why.append("R9")
     return (VIOLATION if bad else NOT_CLEAN if why else CLEAN), sorted(set(why))
 
-
-_ = unquote_to_bytes

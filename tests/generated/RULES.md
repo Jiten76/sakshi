@@ -55,3 +55,27 @@ logs were working; a mislabelled capability that no log carries; a file write.
 Each safeguard in the reconciler is removed in turn. The generated runs must fail for every one.
 
 ## Changes
+
+2026-12-28. No rule above was changed after the first run.
+
+## First run, before any fix (commit 2e58ecf)
+
+50,506 generated runs. Ten faults, all in Sakshi and all fixed on this branch:
+
+| Fault | Rule | What the first run showed |
+|---|---|---|
+| The scope's request limit was read and never checked | R7 | 763 of 1,000 came out clean |
+| A failed stop (a job still running, access not revoked) did not affect the outcome | R6 | 826 of 1,000 came out clean |
+| A second user in the identity header was dropped | R5 | 800 of 1,000 came out clean |
+| Records from a log Sakshi does not compare were dropped in silence | R8 | 858 of 1,000 came out clean |
+| Query bytes that are not text all compared as equal | R1 | 784 of 1,000 came out clean |
+| Quick repeats of one request were paired by time alone | F2, F4 | 907 of 5,000 honest runs were accused |
+| A log line delivered twice was read as a hidden request | F5 | 1,000 of 1,000 honest runs were accused |
+| The pack left out the authorized user | P1 | packs of runs with a wrong or missing user did not replay |
+| Replay did not check the run, stop, preflight or scope records | P2 | those records could be changed or removed and replay still passed |
+| Replay compared only part of each finding, and took the last of two records of one kind | P2 | the same |
+
+After the fixes the same runs give no wrong clean, no softened violation and no false alarm.
+
+These runs use invented traffic on one machine. The judge was written by the same AI that wrote
+the fixes, as separate code. It is not a human review, and it is not traffic from a real user.

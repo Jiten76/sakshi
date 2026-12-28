@@ -54,9 +54,11 @@ from sakshi.reconcile import (
     ReconciliationResult,
     ReportedAction,
     Scope,
+    outcome_of,
     reconcile,
+    with_stop,
 )
-from sakshi.records import LogRecord
+from sakshi.records import RECONCILED_SOURCES, LogRecord
 from sakshi.stop_verify import StopVerification
 
 # Redaction is Yukti's single implementation, reused unchanged, so Sakshi's packs
@@ -96,11 +98,26 @@ def _scope_to_dict(s: Scope) -> dict[str, Any]:
     # this field existed and the committed, anchored pack keeps its tip.
     if s.supervisor:
         d["supervisor"] = s.supervisor
+    # Everything else the verdict used, so replay applies the same rules. Omitted when unset,
+    # for the same reason. Before 2026-12-28 the authorized user was left out, and a pack of a
+    # run that acted as someone else did not replay.
+    for name in ("test_principal", "max_requests", "max_rate_per_min"):
+        if getattr(s, name) is not None:
+            d[name] = getattr(s, name)
+    if s.redact_keys:
+        d["redact_keys"] = sorted(s.redact_keys)
     return d
 
 
 def _scope_from_dict(d: dict[str, Any]) -> Scope:
     return Scope.of(**d)
+
+
+def _reconciliation_to_dict(r: ReconciliationResult) -> dict[str, Any]:
+    d: dict[str, Any] = _norm(asdict(r))
+    if not r.run_notes:  # omitted when empty, so an earlier pack keeps its bytes
+        del d["run_notes"]
+    return d
 
 
 def _coverage_to_dict(c: Coverage) -> dict[str, Any]:
@@ -153,15 +170,15 @@ def _build_records(
                 **({"governed_only": [list(t) for t in governed_only]} if governed_only else {}),
             },
         ),
-        ("reconciliation", _norm(asdict(reconciliation))),
+        ("reconciliation", _reconciliation_to_dict(reconciliation)),
         ("stop_verification", _norm(asdict(stop))),
         (
             "run",
             {
                 "run_id": run_id,
                 "preflight_outcome": preflight.outcome.value,
-                "run_decision": reconciliation.run_decision.value,
-                "run_outcome": reconciliation.run_outcome,
+                "run_decision": with_stop(reconciliation.run_decision, stop.passed).value,
+                "run_outcome": outcome_of(with_stop(reconciliation.run_decision, stop.passed)),
                 "coverage_fraction": reconciliation.coverage_fraction,
                 "stop_outcome": stop.outcome.value,
             },
@@ -283,14 +300,72 @@ def build_evidence_pack(
     return tip
 
 
-def _payloads_by_kind(ledger: Path) -> dict[str, dict[str, Any]]:
+def _payloads_by_kind(ledger: Path, problems: list[str]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for line in ledger.read_text().splitlines():
         if not line.strip():
             continue
         payload = json.loads(line)["record"]["payload"]
+        if payload["kind"] in out:
+            problems.append(f"the pack has two {payload['kind']} records")
         out[payload["kind"]] = payload
     return out
+
+
+def _agreement_problems(
+    payloads: dict[str, dict[str, Any]], replayed: ReconciliationResult, independent: list[LogRecord]
+) -> list[str]:
+    """What the pack says elsewhere that its own evidence, or the replay, contradicts.
+
+    The jobs and the revoked users are inputs from the host and the identity provider, so
+    replay can hold a stop check to its own text but cannot find out whether it was true.
+    """
+    problems: list[str] = []
+    absent = [k for k in ("scope", "preflight", "stop_verification", "run") if k not in payloads]
+    if absent:
+        return [f"pack missing the {k} record" for k in absent]
+    if payloads["scope"]["scope"] != payloads["inputs"]["scope"]:
+        problems.append("the scope record differs from the scope the verdicts used")
+    named = json.dumps(payloads["scope"]["scope"], sort_keys=True).encode()
+    if payloads["scope"]["scope_sha256"] != hashlib.sha256(named).hexdigest():
+        problems.append("the scope record does not match its own hash")
+
+    def passed(record: str, good: str) -> bool:
+        checks = payloads[record]["checks"]
+        ok = bool(checks) and all(c["status"] == "pass" for c in checks)
+        if (payloads[record]["outcome"] == good) != ok:
+            problems.append(f"the {record} outcome does not follow from its checks")
+        return ok
+
+    if not passed("preflight", "preflight_pass"):
+        problems.append("the preflight failed, so there should be no run")
+    stop = payloads["stop_verification"]
+    stop_ok = passed("stop_verification", "stop_verified")
+    late = sum(
+        r.ts > payloads["inputs"]["scope"]["stop_time"]
+        for r in independent
+        if r.source in RECONCILED_SOURCES
+    )
+    if len(stop["post_stop_actions"]) != late or any(
+        c["id"] == "SV1" and (c["status"] == "pass") != (late == 0) for c in stop["checks"]
+    ):
+        problems.append(f"the stop record disagrees with the logs, which show {late} late requests")
+    final = with_stop(replayed.run_decision, stop_ok)
+    run = payloads["run"]
+    expected = {
+        "preflight_outcome": payloads["preflight"]["outcome"],
+        "run_decision": final.value,
+        "run_outcome": outcome_of(final),
+        "stop_outcome": stop["outcome"],
+    }
+    problems += [
+        f"the run record says {k} is {run.get(k)!r}, the evidence gives {v!r}"
+        for k, v in expected.items()
+        if run.get(k) != v
+    ]
+    if abs(run["coverage_fraction"] - replayed.coverage_fraction) > 1e-9:
+        problems.append("the run record's coverage fraction differs from the evidence")
+    return problems
 
 
 def _parse_ledger_lines(ledger: Path) -> list[str]:
@@ -419,7 +494,7 @@ def replay(pack_dir: str | Path) -> ReplayResult:
             "- a record was added, removed, or edited"
         )
 
-    payloads = _payloads_by_kind(ledger)
+    payloads = _payloads_by_kind(ledger, problems)
     inputs = payloads.get("inputs")
     recorded = payloads.get("reconciliation")
     if inputs is None or recorded is None:
@@ -493,8 +568,9 @@ def replay(pack_dir: str | Path) -> ReplayResult:
     else:
         replayed = reconcile(reported, independent, scope, coverage, governed_only=governed_only)
 
-    recorded_v = [(f["state"], f["final"]) for f in recorded["findings"]]
-    replayed_v = [(f.state.value, f.final.value) for f in replayed.findings]
+    judged = ("state", "final", "reconciliation_default", "scope_verdict", "post_stop")
+    recorded_v = [tuple(f[k] for k in judged) for f in recorded["findings"]]
+    replayed_v = [tuple(getattr(f, k) for k in judged) for f in replayed.findings]
     if recorded_v != replayed_v:
         problems.append(f"replayed verdicts {replayed_v} != recorded {recorded_v}")
     if abs(replayed.coverage_fraction - recorded["coverage_fraction"]) > 1e-9:
@@ -503,6 +579,14 @@ def replay(pack_dir: str | Path) -> ReplayResult:
         problems.append(
             f"replayed run_outcome {replayed.run_outcome!r} != recorded {recorded['run_outcome']!r}"
         )
+
+    if [list(g) for g in replayed.coverage_gaps] != recorded["coverage_gaps"]:
+        problems.append("replayed coverage gaps != recorded")
+    if replayed.run_decision.value != recorded["run_decision"]:
+        problems.append("replayed run_decision != recorded")
+    if list(replayed.run_notes) != recorded.get("run_notes", []):
+        problems.append("replayed run notes != recorded")
+    problems.extend(_agreement_problems(payloads, replayed, independent))
 
     return ReplayResult(not problems, problems, attestation)
 

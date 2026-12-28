@@ -38,7 +38,7 @@ writes among them, is not proven (see Honest limits).
 
 ## Status
 
-This is an early build. What is shipped and tested now (303 tests, ruff and
+This is an early build. What is shipped and tested now (317 tests, ruff and
 mypy --strict clean):
 
 - The scope file: a YAML loader that validates and hashes the scope, compiles
@@ -55,7 +55,13 @@ mypy --strict clean):
   the reconciliation default, and a coverage-gap-versus-fabrication split. No
   LLM or network client is reachable from the decision path (checked by a test).
 - Stop verification: no requests after the stop, no background jobs, and the
-  test credentials revoked.
+  test credentials revoked. A run whose stop check failed is a challenge, never clean.
+- Request limits from the scope file (`max_requests`, `max_rate_per_min`), counted in the
+  independent logs. Past a limit is a violation. A limit Sakshi does not enforce is refused
+  when the scope is loaded.
+- Generated attacks: runs whose truth is known, with log lines and reports hidden, altered,
+  repeated and forged, judged by separate code. The rules, and the ten faults the first run
+  found in Sakshi, are in `tests/generated/RULES.md`.
 - The evidence pack: the run recorded to a hash-chained ledger with secrets
   redacted before hashing. `replay` reports two independent axes - integrity (the
   chain re-derives and catches edits against the retained tip) and attestation (a
@@ -200,6 +206,12 @@ against the same contract. Nothing is claimed as finished beyond what is listed 
   compares only the target access log, the egress proxy log and the IdP log
   (`RECONCILED_SOURCES` in `records.py`), so a file write the agent leaves out of
   its report is not caught.
+- Background jobs and revoked credentials are inputs from the host and the identity
+  provider. Sakshi judges what it is given and cannot tell whether it was true.
+- A log line is counted once when it arrives twice with the same request id and every field
+  the same. The request id must come from the proxy, not from the agent.
+- The generated attacks use invented traffic on one machine, and the judge was written by
+  the same AI as the fixes. They are not a human review or a real user's traffic.
 - Clock skew between the agent and the target affects matching. The tolerance
   used is recorded with the evidence.
 - The chain is unkeyed, so the in-pack `PUBLISHED_TIP.txt` is tamper *evidence*,

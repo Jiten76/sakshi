@@ -50,7 +50,7 @@ Successfully installed ... yukti-0.7.1 ...
 Expected:
 
 ```
-303 passed in ...s
+317 passed in ...s
 ```
 
 ## 4. Replay the committed live-engine evidence pack

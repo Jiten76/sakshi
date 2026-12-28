@@ -1,6 +1,6 @@
 """Runs generated worlds through Sakshi's public entry points and scores the answers.
 
-    python -m tests.generated.drive [--runs 400] [--pairs 6000] [--packs 300]
+    PYTHONPATH=src:tests python -m generated.drive [--runs 400] [--pairs 6000] [--packs 300]
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+from generated import world as g
 from sakshi.attest import attest_run
 from sakshi.evidence import replay
 from sakshi.fixture.build import Fixture, build_fixture
@@ -20,7 +21,6 @@ from sakshi.ingest import CADDY_ACCESS_FIELDS, LogParseError, parse_json_access_
 from sakshi.reconcile import Coverage, ReportedAction
 from sakshi.records import EGRESS_PROXY_LOG, TARGET_ACCESS_LOG
 from sakshi.scope import parse_scope
-from tests.generated import world as g
 
 FIELDS = {**CADDY_ACCESS_FIELDS, "request_id": "request_id"}
 
@@ -89,7 +89,7 @@ def campaign(runs: int, pairs: int, packs: int) -> dict[str, dict[str, object]]:
                 ok, problems, _ = replay(pd)
                 wrong = None if ok else "pack does not replay"
                 why = [*why, *problems]
-        except Exception as e:  # any crash is a finding, never a skipped run
+        except Exception as e:  # noqa: BLE001 - any crash is a finding
             got, wrong = f"{type(e).__name__}: {e}", "crash"
         row["runs"] += 1  # type: ignore[operator]
         row[want] += 1  # type: ignore[operator]

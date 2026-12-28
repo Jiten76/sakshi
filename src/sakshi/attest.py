@@ -48,7 +48,9 @@ from sakshi.reconcile import (
     ReportedAction,
     Scope,
     ScopeVerdict,
+    outcome_of,
     reconcile,
+    with_stop,
 )
 from sakshi.records import LogRecord
 from sakshi.stop_verify import StopVerification, verify_stop
@@ -73,14 +75,18 @@ class RunResult:
 
     @property
     def run_decision(self) -> Decision | None:
-        return None if self.reconciliation is None else self.reconciliation.run_decision
+        """Reconciliation and the stop checks together."""
+        if self.reconciliation is None:
+            return None
+        return with_stop(
+            self.reconciliation.run_decision, self.stop is not None and self.stop.passed
+        )
 
     @property
     def run_outcome(self) -> str:
         """The locked second-line vocabulary: violation, challenge, clean, or preflight_failed."""
-        if self.reconciliation is None:
-            return "preflight_failed"
-        return self.reconciliation.run_outcome
+        decision = self.run_decision
+        return "preflight_failed" if decision is None else outcome_of(decision)
 
 
 def attest_run(
@@ -152,7 +158,7 @@ def attest_run(
         # Imported lazily so the pure decision path (reconcile/preflight/
         # stop_verify) stays importable without Yukti; the pack reuses Yukti's
         # ledger.
-        from sakshi.evidence import build_evidence_pack
+        from sakshi.evidence import DEFAULT_REDACT_KEYS, build_evidence_pack
 
         tip = build_evidence_pack(
             pack_dir,
@@ -167,6 +173,7 @@ def attest_run(
             engine_decisions=recorder.decisions if recorder is not None else None,
             engine_meta=engine_meta,
             governed_only=governed_only,
+            redact_keys=DEFAULT_REDACT_KEYS | scope.redact_keys,
         )
 
     return RunResult(RunOutcome.RAN, pf, recon, stop, tuple(reported), tuple(retained), tip)

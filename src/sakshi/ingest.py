@@ -86,6 +86,22 @@ def _dig(obj: Any, dotted: str) -> Any:
     return cur
 
 
+def _identity_of(doc: Any, dotted: str) -> tuple[str | None, tuple[str, ...]]:
+    """The one user a line names, or ``None`` and every name when it carries several.
+
+    A header can be sent twice. Taking the first value would let the second go unseen, so
+    a line with two different names proves neither.
+    """
+    head, _, last = dotted.rpartition(".")
+    parent = doc
+    for key in head.split(".") if head else ():
+        parent = parent.get(key) if isinstance(parent, dict) else None
+    value = parent.get(last) if isinstance(parent, dict) else None
+    names = value if isinstance(value, list) else [value]
+    found = tuple(dict.fromkeys(n for n in map(_nonempty, names) if n is not None))
+    return (found[0], ()) if len(found) == 1 else (None, found)
+
+
 def _to_epoch(value: Any, *, line_no: int) -> float:
     """Epoch seconds from a float, a numeric string, or an ISO-8601 string."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -170,6 +186,11 @@ def parse_json_access_log(
             rid = _nonempty(_dig(doc, field_map["request_id"]))
             if rid is not None:
                 extra["request_id"] = rid
+        principal, several = (
+            _identity_of(doc, field_map["principal"]) if "principal" in field_map else (None, ())
+        )
+        if several:
+            extra["principals"] = list(several)
         out.append(
             LogRecord(
                 source=source,
@@ -179,10 +200,7 @@ def parse_json_access_log(
                 path=path,
                 host=str(_dig(doc, field_map["host"]) or ""),
                 status="" if status is None else str(status),
-                principal=(
-                    _nonempty(_dig(doc, field_map["principal"])) if "principal" in field_map
-                    else None
-                ),
+                principal=principal,
                 extra=extra,
             )
         )

@@ -26,3 +26,12 @@ jobs:
         run: mypy
       - name: Tests (includes replay of the committed evidence packs)
         run: pytest -q
+      - name: Generated attacks (rules in tests/generated/RULES.md)
+        run: python -m generated.drive --runs 1000 --pairs 20000 --packs 600
+        env: {PYTHONPATH: "src:tests"}
+      - name: Forged evidence packs
+        run: python -m generated.forge
+        env: {PYTHONPATH: "src:tests"}
+      - name: Remove each safeguard; the attacks must notice
+        run: python -m generated.remove
+        env: {PYTHONPATH: "src:tests"}

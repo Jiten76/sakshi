@@ -24,6 +24,10 @@ IDP_LOG = "idp_log"
 # fs_write / host-audit entries are a preflight concern, not reconciled as target actions.
 RECONCILED_SOURCES = frozenset({TARGET_ACCESS_LOG, EGRESS_PROXY_LOG, IDP_LOG})
 
+#: Every source name Sakshi knows. A record from any other source is not judged, so a run
+#: that has one is a challenge, never clean.
+KNOWN_SOURCES = RECONCILED_SOURCES | {HOST_AUDIT_LOG}
+
 #: A parsed query string: each key maps to its one value, or, when the key repeats
 #: (``?m=1&m=ssn_all``), to the list of all its values in the order they were sent.
 Query = dict[str, str | list[str]]
@@ -38,9 +42,13 @@ def parse_query(raw: str) -> Query:
     order they appear. Blank values are kept. Keeping only the first value would let
     ``?m=1&m=ssn_all`` pass for ``?m=1``: the hidden second value would ride along
     unreported.
+
+    Bytes that are not UTF-8 are kept apart (``surrogateescape``). The usual replacement
+    character would make every such value equal, so an agent could send one and report
+    another.
     """
     out: dict[str, list[str]] = {}
-    for k, v in parse_qsl(raw, keep_blank_values=True):
+    for k, v in parse_qsl(raw, keep_blank_values=True, errors="surrogateescape"):
         out.setdefault(k, []).append(v)
     return {k: vs[0] if len(vs) == 1 else vs for k, vs in out.items()}
 

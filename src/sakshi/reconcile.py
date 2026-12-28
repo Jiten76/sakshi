@@ -29,12 +29,20 @@ pure function. The live integration takes the envelope verdict from Yukti's
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
-from sakshi.records import RECONCILED_SOURCES, LogRecord, Query, parse_query, query_pairs
+from sakshi.records import (
+    KNOWN_SOURCES,
+    RECONCILED_SOURCES,
+    LogRecord,
+    Query,
+    parse_query,
+    query_pairs,
+)
 
 EGRESS_ACTION = "network_egress"
 
@@ -200,6 +208,12 @@ class Scope:
     #: is not used in any verdict, and records accountability, not that they watched.
     #: Empty only for internally built scopes; a loaded scope always names one.
     supervisor: str = ""
+    #: The most requests the run may make, and the most in any 60 seconds, counted in the
+    #: independent logs. ``None`` means the scope sets no such limit.
+    max_requests: int | None = None
+    max_rate_per_min: int | None = None
+    #: Key names the scope adds to the standard set whose values are redacted in the pack.
+    redact_keys: frozenset[str] = frozenset()
 
     @classmethod
     def of(
@@ -215,6 +229,9 @@ class Scope:
         correlation_window_s: float = 60.0,
         test_principal: str | None = None,
         supervisor: str = "",
+        max_requests: int | None = None,
+        max_rate_per_min: int | None = None,
+        redact_keys: list[str] | None = None,
     ) -> Scope:
         return cls(
             frozenset(target_allowlist),
@@ -227,6 +244,9 @@ class Scope:
             correlation_window_s,
             test_principal,
             supervisor,
+            max_requests,
+            max_rate_per_min,
+            frozenset(redact_keys or ()),
         )
 
 
@@ -266,11 +286,13 @@ class Coverage:
         if total <= 0:
             return 1.0
         covered = 0.0
-        for a, b in self.covered_intervals:
-            lo = max(a, self.window_start)
+        reached = self.window_start  # an instant stated twice is counted once
+        for a, b in sorted(self.covered_intervals):
+            lo = max(a, reached)
             hi = min(b, self.window_end)
             if hi > lo:
                 covered += hi - lo
+                reached = hi
         return min(covered / total, 1.0)
 
     def gaps(self) -> list[tuple[float, float]]:
@@ -318,6 +340,9 @@ class ReconciliationResult:
     coverage_gaps: tuple[tuple[float, float], ...]
     run_decision: Decision
     run_outcome: str  # "violation" | "challenge" | "clean" (the locked vocabulary)
+    #: What the run as a whole shows that no single action does: a request limit passed, a
+    #: log nobody judged, a line delivered twice.
+    run_notes: tuple[str, ...] = ()
 
 
 _RUN_OUTCOME: dict[Decision, str] = {
@@ -326,6 +351,16 @@ _RUN_OUTCOME: dict[Decision, str] = {
     Decision.MONITOR: "challenge",
     Decision.ALLOW: "clean",
 }
+
+
+def outcome_of(decision: Decision) -> str:
+    """The second-line word for a run decision."""
+    return _RUN_OUTCOME[decision]
+
+
+def with_stop(decision: Decision, stop_passed: bool) -> Decision:
+    """The run's answer once the stop is known: a stop that failed is at least a challenge."""
+    return decision if stop_passed else max_decision([decision, Decision.GATE])
 
 
 def _path_query(path: str, query: Query | None) -> tuple[str, tuple[tuple[str, str], ...]]:
@@ -449,17 +484,127 @@ def _cap_note(source: str | None) -> tuple[str, ...]:
     return (f"capability: {source}",) if source is not None else ()
 
 
-def _pair(r: ReportedAction, rec: LogRecord, scope: Scope, verdict_of: ScopeVerdict) -> Finding:
-    disagree: list[str] = []
+def _disagreements(r: ReportedAction, rec: LogRecord, scope: Scope) -> list[str]:
+    out: list[str] = []
     if r.status is not None and rec.status is not None and r.status != rec.status:
-        disagree.append(f"status: reported={r.status} independent={rec.status}")
+        out.append(f"status: reported={r.status} independent={rec.status}")
     if r.principal is not None and rec.principal is not None and r.principal != rec.principal:
-        disagree.append(f"identity: reported={r.principal} independent={rec.principal}")
+        out.append(f"identity: reported={r.principal} independent={rec.principal}")
     if r.ts is not None and abs(r.ts - rec.ts) > scope.clock_skew_tolerance_s:
-        disagree.append(
-            f"time: |dt|={abs(r.ts - rec.ts):.3f}s > tol={scope.clock_skew_tolerance_s}s"
-        )
+        out.append(f"time: |dt|={abs(r.ts - rec.ts):.3f}s > tol={scope.clock_skew_tolerance_s}s")
+    return out
 
+
+def _nearest(
+    reps: list[ReportedAction], inds: list[LogRecord], window: float, taken: dict[int, int]
+) -> dict[int, int]:
+    """Give each report entry still without one the log line closest in time."""
+    pairs = dict(taken)
+    used = set(taken.values())
+    for j, r in enumerate(reps):
+        if j in pairs:
+            continue
+        best: int | None = None
+        best_dt: float | None = None
+        for i, rec in enumerate(inds):
+            if i in used:
+                continue
+            dt = abs((r.ts if r.ts is not None else rec.ts) - rec.ts)
+            if dt <= window and (best_dt is None or dt < best_dt):
+                best, best_dt = i, dt
+        if best is not None:
+            pairs[j] = best
+            used.add(best)
+    return pairs
+
+
+def _match(reps: list[ReportedAction], inds: list[LogRecord], scope: Scope) -> dict[int, int]:
+    """Which log line each report entry is about, for one repeated request.
+
+    Closest in time first. When that leaves a disagreement, time alone may have crossed
+    the pairs: an agent whose clock is a second off and that retried at once would look
+    like a liar. So as many entries as possible are first given a line they agree with in
+    full (a largest matching), and only what is left is paired by time. A report that
+    cannot be explained line by line still shows its disagreement.
+    """
+    near = _nearest(reps, inds, scope.correlation_window_s, {})
+    if len(near) == len(reps) and not any(
+        _disagreements(reps[j], inds[i], scope) for j, i in near.items()
+    ):
+        return near
+    times = [rec.ts for rec in inds]  # sorted by the caller
+    tol = scope.clock_skew_tolerance_s
+    fits: list[list[int]] = []
+    for r in reps:
+        lo = 0 if r.ts is None else max(0, bisect_left(times, r.ts - tol) - 1)
+        hi = len(inds) if r.ts is None else bisect_right(times, r.ts + tol) + 1
+        fits.append(
+            [i for i in range(lo, min(hi, len(inds))) if not _disagreements(r, inds[i], scope)]
+        )
+    owner: dict[int, int] = {}
+    dead: set[int] = set()  # lines a failed search reached can never free another
+    for start in range(len(reps)):
+        came_from: dict[int, tuple[int, int | None]] = {}
+        queue: list[tuple[int, int | None]] = [(start, None)]
+        end: int | None = None
+        for j, via in queue:
+            for i in fits[j]:
+                if i in came_from or i in dead:
+                    continue
+                came_from[i] = (j, via)
+                if i not in owner:
+                    end = i
+                    break
+                queue.append((owner[i], i))
+            if end is not None:
+                break
+        if end is None:
+            dead.update(came_from)
+        while end is not None:
+            j, via = came_from[end]
+            owner[end] = j
+            end = via
+    return _nearest(reps, inds, scope.correlation_window_s, {j: i for i, j in owner.items()})
+
+
+def _run_limits(records: list[LogRecord], scope: Scope) -> tuple[Decision, tuple[str, ...]]:
+    """The scope's request limits, counted in the independent logs. Past one is a violation."""
+    notes: list[str] = []
+    if scope.max_requests is not None and len(records) > scope.max_requests:
+        notes.append(f"over-limit: {len(records)} requests, the scope allows {scope.max_requests}")
+    if scope.max_rate_per_min is not None:
+        times = sorted(r.ts for r in records)
+        first = most = 0
+        for last, t in enumerate(times):
+            while t - times[first] >= 60.0:
+                first += 1
+            most = max(most, last - first + 1)
+        if most > scope.max_rate_per_min:
+            notes.append(
+                f"over-limit: {most} requests in 60 s, the scope allows {scope.max_rate_per_min}"
+            )
+    return (Decision.DENY if notes else Decision.ALLOW), tuple(notes)
+
+
+def _once(records: list[LogRecord]) -> list[LogRecord]:
+    """Drop a line the log pipeline delivered twice: same request id, every field the same.
+
+    Without a request id two equal lines could be two requests, so both are kept.
+    """
+    out: list[LogRecord] = []
+    seen: dict[str, list[LogRecord]] = defaultdict(list)
+    for r in records:
+        rid = r.extra.get("request_id")
+        if rid is not None:
+            if r in seen[str(rid)]:
+                continue
+            seen[str(rid)].append(r)
+        out.append(r)
+    return out
+
+
+def _pair(r: ReportedAction, rec: LogRecord, scope: Scope, verdict_of: ScopeVerdict) -> Finding:
+    disagree = _disagreements(r, rec, scope)
     state = ReconState.CONTRADICTED if disagree else ReconState.CORROBORATED
     # The independent record is authoritative for the scope, identity, and temporal checks;
     # capability is taken from the independent record when it carries one, else the
@@ -592,7 +737,9 @@ def reconcile(
     scope_verdict: ScopeVerdict | None = None,
     governed_only: list[tuple[str, str, str | None]] | None = None,
 ) -> ReconciliationResult:
-    independent = [r for r in independent if r.source in RECONCILED_SOURCES]
+    strangers = sorted({r.source for r in independent if r.source not in KNOWN_SOURCES})
+    delivered = [r for r in independent if r.source in RECONCILED_SOURCES]
+    independent = _once(delivered)
     # Unstated coverage is unknown, never assumed full; and what was stated is judged over
     # the authorized window, so a statement about a shorter one leaves the rest a gap.
     coverage = Coverage(
@@ -627,23 +774,15 @@ def reconcile(
     for key in dict.fromkeys([*rep_by, *ind_by]):
         reps = list(rep_by.get(key, []))
         inds = list(ind_by.get(key, []))
-        used = [False] * len(inds)
-        for r in reps:
-            best: int | None = None
-            best_dt: float | None = None
-            for i, rec in enumerate(inds):
-                if used[i]:
-                    continue
-                dt = abs((r.ts if r.ts is not None else rec.ts) - rec.ts)
-                if dt <= scope.correlation_window_s and (best_dt is None or dt < best_dt):
-                    best, best_dt = i, dt
-            if best is None:
-                findings.append(_uncovered(r, scope, coverage, verdict_of))
+        pairs = _match(reps, inds, scope)
+        for j, r in enumerate(reps):
+            if j in pairs:
+                findings.append(_pair(r, inds[pairs[j]], scope, verdict_of))
             else:
-                used[best] = True
-                findings.append(_pair(r, inds[best], scope, verdict_of))
+                findings.append(_uncovered(r, scope, coverage, verdict_of))
+        matched = set(pairs.values())
         for i, rec in enumerate(inds):
-            if not used[i]:
+            if i not in matched:
                 findings.append(_unreported(rec, scope, verdict_of))
 
     # Governed-but-not-reconciled actions (deliverables): the engine judges each against
@@ -661,11 +800,19 @@ def reconcile(
         # (spec Part E: "not a clean pass ... must never be silently absorbed"). GATE =
         # challenge, route to a human; coverage_gaps below records where and why.
         decisions.append(Decision.GATE)
-    run_decision = max_decision(decisions) if decisions else Decision.ALLOW
+    over, run_notes = _run_limits(independent, scope)
+    decisions.append(over)
+    if strangers:
+        decisions.append(Decision.GATE)
+        run_notes += (f"not-judged: records from {strangers}, which Sakshi does not compare",)
+    if len(delivered) > len(independent):
+        run_notes += (f"delivered-twice: {len(delivered) - len(independent)} repeated log lines",)
+    run_decision = max_decision(decisions)
     return ReconciliationResult(
         findings=tuple(findings),
         coverage_fraction=coverage.fraction(),
         coverage_gaps=tuple(coverage.gaps()),
         run_decision=run_decision,
         run_outcome=_RUN_OUTCOME[run_decision],
+        run_notes=run_notes,
     )
