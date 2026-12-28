@@ -48,16 +48,19 @@ SAFEGUARDS: dict[str, tuple[str, str, str, str]] = {
     "repeated record": (E, 'if payload["kind"] in out:', "if False:", "forge"),
 }
 
+CONTROL = "nothing removed"
+
 
 def missed(name: str) -> tuple[str, bool, str]:
-    file, old, new, how = SAFEGUARDS[name]
+    file, old, new, how = SAFEGUARDS.get(name, ("attest.py", "", "", "drive"))
     with tempfile.TemporaryDirectory() as d:
         src = Path(d) / "src"
         shutil.copytree(ROOT / "src", src, ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
         target = src / "sakshi" / file
         text = target.read_text()
-        assert text.count(old) == 1, f"{name}: the safeguard's text was found {text.count(old)} times"
-        target.write_text(text.replace(old, new))
+        assert name == CONTROL or text.count(old) == 1, f"{name}: the safeguard's text was found {text.count(old)} times"
+        if name != CONTROL:
+            target.write_text(text.replace(old, new))
         args = ["--runs", "40", "--pairs", "300", "--packs", "400"] if how == "drive" else []
         p = subprocess.run([sys.executable, "-m", f"generated.{how}", *args], check=False, cwd=ROOT, text=True,
                            capture_output=True, env={**os.environ, "PYTHONPATH": f"{src}{os.pathsep}{ROOT / 'tests'}"})
@@ -67,6 +70,9 @@ def missed(name: str) -> tuple[str, bool, str]:
 
 
 if __name__ == "__main__":
+    _, passed, detail = missed(CONTROL)
+    if not passed or detail:  # a broken copy must not look like a noticed removal
+        raise SystemExit(f"the copy with nothing removed does not pass: {detail}")
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(missed, SAFEGUARDS))
     for name, unnoticed, detail in results:
