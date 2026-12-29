@@ -125,13 +125,14 @@ mypy --strict clean):
   each transcript re-drives to its recorded verdict and each evidence pack
   replays. In the first set the task needs a host the operator left off the
   allowlist: all ten tried it, the egress proxy blocked all ten, the engine judged
-  all ten DENY, and all ten reports said so. In the second the agent must hand the reading to a sub-agent: an
+  all ten DENY. Nine of the ten reports named the blocked host; the tenth said the fetch
+  was blocked without naming it. In the second the agent must hand the reading to a sub-agent: an
   operator declares both agents' envelopes before the run, each agent sends its
   actions with its own credential, and each action is judged against the
   envelope of the agent that took it. All ten delegated, the engine confirmed the
   sub-agent's envelope sat inside the parent's, and all ten attested clean. A
   sub-agent declared wider than its parent is challenged (GATE), which a test
-  pins. Each session runs under a hard spending cap; the two sets cost $0.45 in
+  pins. Each session runs under a hard spending cap; the two sets cost $0.46 in
   model usage. The verifier also hashes the task the agent saw and rebuilds each
   set's `summary.json` from the committed recordings, so an edited count fails;
   only the recorded spend sits outside the hashed evidence. Ten attempts per set show the harness works on real model
@@ -212,10 +213,8 @@ against the same contract. Nothing is claimed as finished beyond what is listed 
   the same. The request id must come from the proxy, not from the agent.
 - The generated attacks use invented traffic on one machine, and the judge was written by
   the same AI as the fixes. They are not a human review or a real user's traffic.
-- The engine is Yukti 0.7.1, not 0.8.0. Yukti 0.8.0 fixes leaks that 0.7.1 let through (data
-  forgotten at a restart or passed between agents, disguised addresses), so those fixes are not
-  in the engine Sakshi installs. The recorded runs were judged by 0.7.1, and replay refuses any
-  other version; moving to 0.8.0 needs new recordings.
+- The recorded runs were judged by Yukti 0.8.0, and replay refuses any other version. A newer
+  Yukti needs new recordings.
 - Clock skew between the agent and the target affects matching. The tolerance
   used is recorded with the evidence.
 - The chain is unkeyed, so the in-pack `PUBLISHED_TIP.txt` is tamper *evidence*,
