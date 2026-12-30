@@ -1,6 +1,6 @@
 [project]
 name = "sakshi"
-version = "0.3.1"
+version = "0.4.0"
 description = "Supervised-run attestation: prove an autonomous agent run stayed in scope, using logs the agent could not write."
 requires-python = ">=3.11"
 readme = "README.md"
