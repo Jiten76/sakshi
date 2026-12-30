@@ -38,7 +38,7 @@ writes among them, is not proven (see Honest limits).
 
 ## Status
 
-This is an early build. What is shipped and tested now (317 tests, ruff and
+This is an early build. What is shipped and tested now (333 tests, ruff and
 mypy --strict clean):
 
 - The scope file: a YAML loader that validates and hashes the scope, compiles
@@ -238,6 +238,12 @@ against the same contract. Nothing is claimed as finished beyond what is listed 
   what the agent said. A call at the target with no gateway line, a call the gateway
   forwarded that never arrived, and a disagreement between the two logs are reported. It
   is tested on logs recorded from one gateway build and is not yet part of the live runs.
+- Behind a gateway, Sakshi can take in what Yukti said about each call
+  (`join_yukti_ledgers`), joined by the same request id: its judgement and anything it found
+  out later, from every Yukti copy, after checking each ledger's chain. The strictest of these
+  counts, and it can only make Sakshi's answer stricter. A call that Yukti has no judgement of
+  is a challenge. This has to be asked for: a run attested without it says nothing about
+  Yukti's view, and an agent can then be clean here and a violation there.
 - A replay demonstrates the method. Only a live run demonstrates a real agent.
 - Sakshi attests one supervised run. It does not attest an agent's behavior in
   general.

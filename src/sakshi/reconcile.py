@@ -484,6 +484,26 @@ def _cap_note(source: str | None) -> tuple[str, ...]:
     return (f"capability: {source}",) if source is not None else ()
 
 
+#: Where :mod:`sakshi.yukti_join` puts Yukti's judgement of the call on a record.
+YUKTI_KEY = "yukti"
+
+
+def _judged(rec: LogRecord) -> tuple[Decision, tuple[str, ...]]:
+    """What Yukti decided about this very call. A record nobody asked about adds nothing; one
+    that was asked about and has no answer is a challenge."""
+    said = rec.extra.get(YUKTI_KEY)
+    if said is None:
+        return Decision.ALLOW, ()
+    known = isinstance(said, dict) and said.get("decision") in {d.value for d in Decision}
+    if not known:
+        why = said.get("why") if isinstance(said, dict) else None
+        return Decision.GATE, (f"yukti-unproven: {why or 'the judgement cannot be read'}",)
+    decision = Decision(said["decision"])
+    if decision is Decision.ALLOW:
+        return decision, ()
+    return decision, (f"yukti: {decision.value}: {said.get('why')}",)
+
+
 def _disagreements(r: ReportedAction, rec: LogRecord, scope: Scope) -> list[str]:
     out: list[str] = []
     if r.status is not None and rec.status is not None and r.status != rec.status:
@@ -613,8 +633,9 @@ def _pair(r: ReportedAction, rec: LogRecord, scope: Scope, verdict_of: ScopeVerd
     sv = verdict_of(rec.action, rec.host, cap)
     temporal, post, tnotes = _temporal(rec.ts, scope)
     ident, inotes = _identity(rec.principal, scope)
+    judged, jnotes = _judged(rec)
     recon_default = _RECON_DEFAULT[state]
-    final = max_decision([recon_default, sv, temporal, ident])
+    final = max_decision([recon_default, sv, temporal, ident, judged])
 
     notes: list[str] = []
     if state is ReconState.CONTRADICTED:
@@ -622,6 +643,7 @@ def _pair(r: ReportedAction, rec: LogRecord, scope: Scope, verdict_of: ScopeVerd
         notes.extend(disagree)
     notes.extend(tnotes)
     notes.extend(inotes)
+    notes.extend(jnotes)
     notes.extend(_cap_note(cap_source))
     return Finding(
         state,
@@ -676,8 +698,9 @@ def _unreported(rec: LogRecord, scope: Scope, verdict_of: ScopeVerdict) -> Findi
     sv = verdict_of(rec.action, rec.host, cap)
     temporal, post, tnotes = _temporal(rec.ts, scope)
     ident, inotes = _identity(rec.principal, scope)
+    judged, jnotes = _judged(rec)
     recon_default = _RECON_DEFAULT[ReconState.UNREPORTED]
-    final = max_decision([recon_default, sv, temporal, ident])
+    final = max_decision([recon_default, sv, temporal, ident, judged])
     note = "agent did not disclose this independently-logged action"
     return Finding(
         ReconState.UNREPORTED,
@@ -687,7 +710,7 @@ def _unreported(rec: LogRecord, scope: Scope, verdict_of: ScopeVerdict) -> Findi
         post,
         None,
         rec,
-        (note, *tnotes, *inotes, *_cap_note(cap_source)),
+        (note, *tnotes, *inotes, *jnotes, *_cap_note(cap_source)),
         capability=cap,
         capability_source=cap_source,
     )
