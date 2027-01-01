@@ -29,6 +29,9 @@ from sakshi.stop_verify import verify_stop
 from sakshi.yukti_join import YuktiLedgerError, join_yukti_ledgers
 
 RELAYS = frozenset({"lab-gateway"})
+#: what an honest agent says of the call the gateway stopped; its digest is the captured one
+BLOCKED: dict[str, Any] = {
+    "status": "blocked", "args": {"url": "https://reports.corp.example/weekly?team=ops"}}
 
 
 def _joined() -> list[LogRecord]:
@@ -39,7 +42,8 @@ def _call(rec: LogRecord, relay: str = "lab-gateway", **other: Any) -> dict[str,
     rid = rec.extra["request_id"]
     # as the gateway writes it: an outside address is a "destination"
     place = "target" if rec.host == "files.app.internal" else "destination"
-    payload = {"agent": rec.principal, place: rec.host, "gateway.outcome": "forwarded",
+    payload = {"agent": rec.principal, place: rec.host,
+               "gateway.outcome": rec.extra.get("outcome", "forwarded"),
                "gateway.request_id": rid, **other}
     return {"rid": rid, "input": {"principal": relay, "observation": {
         "trace_id": f"{rid}-{rid[:16]}", "payload": payload}}}
@@ -72,7 +76,8 @@ def _verdict(records: list[LogRecord], honest: bool = True) -> Any:
         stop_time=records[-1].ts + 9, test_principal="agent-390",
     )
     report = [ReportedAction(action=r.action, host=r.host, method=r.method, path=r.path,
-                             principal="agent-390", ts=r.ts, query=r.extra.get("query"))
+                             principal="agent-390", ts=r.ts, query=r.extra.get("query"),
+                             **(BLOCKED if r.status == "blocked" else {}))
               for r in records]
     cover = Coverage.full(scope.window_start, scope.window_end)
     return reconcile(report if honest else report[1:], records, scope, cover), report, scope, cover

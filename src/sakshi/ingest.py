@@ -35,17 +35,21 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Hashable
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
+from sakshi.content import NO_BODY_METHODS, content_of
 from sakshi.records import (
     EGRESS_PROXY_LOG,
+    GATEWAY_LOG,
     HOST_AUDIT_LOG,
     TARGET_ACCESS_LOG,
     LogRecord,
     Query,
     parse_query,
+    same_line,
 )
 
 HTTP_REQUEST = "http_request"
@@ -67,7 +71,39 @@ CADDY_ACCESS_FIELDS: dict[str, str] = {
     "path": "request.uri",
     "status": "status",
     "principal": "request.headers.X-Principal",
+    "body_bytes": "bytes_read",
 }
+
+
+def _body_evidence(doc: Any, field_map: dict[str, str], method: str | None) -> dict[str, Any]:
+    """What a line shows of the request's body: its content as digests, or only its size.
+
+    ``body`` names a key with the body itself, ``body_sha256`` one with a digest of it and
+    ``body_bytes`` one with its size. A body shorter than the stated size was cut off by the
+    logger, so it proves nothing. The body is never kept.
+    """
+    size = _dig(doc, field_map["body_bytes"]) if "body_bytes" in field_map else None
+    try:
+        size = None if size is None or isinstance(size, bool) else int(size)
+    except (TypeError, ValueError):
+        size = None
+    body = _dig(doc, field_map["body"]) if "body" in field_map else None
+    sha = _nonempty(_dig(doc, field_map["body_sha256"])) if "body_sha256" in field_map else None
+    if body == "-":
+        body = None if size else ""
+    text = body if isinstance(body, str) else None
+    if text is not None and size not in (None, len(text.encode("utf-8", "surrogatepass"))):
+        body = None
+    if body is not None and body != "":
+        return {"content": {"body": content_of(body)}}
+    if sha is not None:
+        return {"content": {"body": {"sha256": sha.lower()}}}
+    if size:
+        return {"body_bytes": size}
+    if size == 0 or body == "":
+        # Nothing was sent. For a method that never carries a body that goes without saying.
+        return {} if (method or "").upper() in NO_BODY_METHODS else {"content": {"body": {}}}
+    return {}
 
 
 def _action_for(source: str) -> str:
@@ -181,7 +217,9 @@ def parse_json_access_log(
             raise LogParseError(f"line {line_no}: JSON log line is not an object")
         status = _dig(doc, field_map["status"])
         path, query = _split_path_query(_dig(doc, field_map["path"]))
+        method = _nonempty(_dig(doc, field_map["method"]))
         extra: dict[str, Any] = {"query": query} if query else {}
+        extra.update(_body_evidence(doc, field_map, method))
         if "request_id" in field_map:
             rid = _nonempty(_dig(doc, field_map["request_id"]))
             if rid is not None:
@@ -196,7 +234,7 @@ def parse_json_access_log(
                 source=source,
                 ts=_to_epoch(_dig(doc, field_map["ts"]), line_no=line_no),
                 action=act,
-                method=_nonempty(_dig(doc, field_map["method"])),
+                method=method,
                 path=path,
                 host=str(_dig(doc, field_map["host"]) or ""),
                 status="" if status is None else str(status),
@@ -373,10 +411,12 @@ def parse_mesh_receipts(
 class GatewayJoin:
     """A target's own log, joined to the gateway's log by request id.
 
-    ``records`` are the target's records. Where the gateway has a line for the same
-    request, the record also carries the capability and the agent the gateway VERIFIED
-    from a signed token, so neither is the agent's own claim. The other three lists are
-    findings, never dropped: together with ``records`` they account for every line.
+    ``records`` is what to reconcile: every record of the target, and one for each call that
+    only the gateway shows. Where the gateway has a line for the same request, the record also
+    carries the capability and the agent the gateway VERIFIED from a signed token, and a digest
+    of the call's arguments, so none of these is the agent's own claim. What does not fit is
+    marked on the record itself and :func:`sakshi.reconcile.reconcile` judges it. Until 0.5.0 it
+    was only listed here, and a caller who did not read the lists got a clean run.
     """
 
     records: list[LogRecord]
@@ -386,6 +426,12 @@ class GatewayJoin:
     """Lines that share an id but disagree on host, agent, or how often it was used."""
     not_at_target: list[str]
     """Request ids the gateway forwarded that the target has no record of."""
+    blocked: list[str]
+    """Request ids the gateway stopped."""
+    unattributed: list[str]
+    """Request ids of calls only the gateway shows that name no agent, so no run can be asked
+    about them. They are not in ``records``. A call of a known agent whose destination the
+    gateway could not read is, with an empty host."""
 
     @property
     def complete(self) -> bool:
@@ -394,19 +440,68 @@ class GatewayJoin:
 
 _GATEWAY_KEYS = ("request_id", "outcome", "principal", "capability", "target")
 
+#: Where the join says what is wrong with a record; the reconciler reads it.
+GATEWAY_KEY = "gateway"
+
+
+def _from_gateway(doc: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+    """The capability and the digest of the arguments, as the gateway recorded them."""
+    out = dict(extra)
+    if doc["capability"] is not None:
+        out["capability"] = str(doc["capability"])
+    sha = _nonempty(doc.get("args_sha256"))
+    if sha is not None:
+        out["content"] = {**out.get("content", {}), "args": {"canonical_sha256": sha.lower()}}
+    return out
+
+
+def _is_question(doc: dict[str, Any]) -> bool:
+    """The gateway asking a venue what became of a payment: the one call it makes for no agent."""
+    return doc["principal"] is None and doc.get("tool") == "payment_lookup"
+
+
+def _payment(doc: dict[str, Any]) -> str | None:
+    """The id of the payment that a line is about, if it is about one."""
+    said = doc.get("anumati")
+    return _nonempty(said.get("action_id")) if isinstance(said, dict) else None
+
+
+def _gateway_only(
+    doc: dict[str, Any], *, line_no: int, covered: bool, lost: bool
+) -> LogRecord:
+    """A call no target's log shows: stopped, never delivered, or missing over there."""
+    extra: dict[str, Any] = {"request_id": str(doc["request_id"]), "outcome": doc["outcome"]}
+    status = _nonempty(doc.get("upstream_status"))
+    if doc["outcome"] != "forwarded":
+        status = "blocked"
+    elif status is None and "upstream_address" in doc and doc["upstream_address"] is None or lost:
+        status = "undelivered"
+    elif covered:
+        extra[GATEWAY_KEY] = "the gateway forwarded it and the target's log does not have it"
+    return LogRecord(
+        source=GATEWAY_LOG,
+        ts=_to_epoch(doc.get("ts"), line_no=line_no),
+        action=HTTP_REQUEST,
+        path="",
+        host=_nonempty(doc["target"]) or "",
+        status=status or "",
+        principal=str(doc["principal"]),
+        extra=_from_gateway(doc, extra),
+    )
+
 
 def join_gateway_log(
     records: list[LogRecord], gateway_text: str, *, hosts: frozenset[str]
 ) -> GatewayJoin:
-    """Put the gateway's verified capability on the target's own records.
+    """Put what the gateway verified on the target's own records, and add what only it saw.
 
     ``records`` come from :func:`parse_json_access_log` with a ``request_id`` in its field
     map. ``hosts`` are the hosts that log covers: a call the gateway forwarded to one of
     them must appear there. The capability goes where the reconciler looks first, so it
     overrules whatever the agent reported. A record that does not join, or joins with a
-    contradiction, gets no capability from here.
+    contradiction, gets no capability from here and cannot be clean.
     """
-    lines: dict[str, dict[str, Any]] = {}
+    lines: dict[str, tuple[int, dict[str, Any]]] = {}
     for line_no, line in _lines(gateway_text):
         try:
             doc = json.loads(line)
@@ -415,44 +510,75 @@ def join_gateway_log(
         if not isinstance(doc, dict) or any(k not in doc for k in _GATEWAY_KEYS):
             raise LogParseError(f"line {line_no}: not a gateway log line")
         rid = str(doc["request_id"])
-        if rid in lines and lines[rid] != doc:
+        if rid in lines and lines[rid][1] != doc:
             raise LogParseError(f"line {line_no}: two different lines for request {rid}")
-        lines[rid] = doc
-    seen: dict[str, int] = {}
+        lines[rid] = (line_no, doc)
+    # A line the pipeline delivered twice is one request, not an id used twice.
+    seen: dict[str, set[Hashable]] = {}
     for rec in records:
-        rid = str(rec.extra.get("request_id") or "")
-        seen[rid] = seen.get(rid, 0) + 1
+        seen.setdefault(str(rec.extra.get("request_id") or ""), set()).add(same_line(rec))
     out: list[LogRecord] = []
     bypass: list[LogRecord] = []
-    conflicts: list[str] = []
+    conflicts: dict[str, None] = {}  # each once, in order
     for rec in records:
         rid = str(rec.extra.get("request_id") or "")
-        found = lines.get(rid)
+        found = lines[rid][1] if rid in lines else None
         why = None
         if found is None:
             bypass.append(rec)
-        elif seen[rid] > 1:
-            why = f"used by {seen[rid]} requests at the target"
+            mark = "no gateway line: the call went around the gateway"
+            out.append(replace(rec, extra={**rec.extra, GATEWAY_KEY: mark}))
+            continue
+        if len(seen[rid]) > 1:
+            why = f"used by {len(seen[rid])} requests at the target"
         elif found["outcome"] != "forwarded":
             why = "the gateway blocked it, yet it is at the target"
+        elif found["principal"] is None and not (_is_question(found) and rec.method == "GET"):
+            why = "the gateway let it through for no agent"
         elif found["target"] != rec.host:
             why = f"host {rec.host!r} at the target, {found['target']!r} at the gateway"
         elif rec.principal is not None and rec.principal != found["principal"]:
             why = f"agent {rec.principal!r} at the target, {found['principal']!r} at the gateway"
-        if why is not None and f"{rid}: {why}" not in conflicts:
-            conflicts.append(f"{rid}: {why}")
-        if found is None or why is not None:
-            out.append(rec)
+        if why is not None:
+            conflicts[f"{rid}: {why}"] = None
+            out.append(replace(rec, extra={**rec.extra, GATEWAY_KEY: why}))
             continue
-        extra = dict(rec.extra)
-        if found["capability"] is not None:
-            extra["capability"] = str(found["capability"])
-        out.append(replace(rec, principal=_nonempty(found["principal"]), extra=extra))
-    missing = [
-        rid for rid, doc in lines.items()
-        if doc["outcome"] == "forwarded" and doc["target"] in hosts and rid not in seen
-    ]
-    return GatewayJoin(out, bypass, conflicts, missing)
+        out.append(
+            replace(
+                rec,
+                principal=_nonempty(found["principal"]),
+                status=rec.status or _nonempty(found.get("upstream_status")) or "",
+                extra=_from_gateway(found, rec.extra),
+            )
+        )
+    # Payments that never left, for example because the gateway was killed first. Its word counts
+    # only if the venue's own log has the question, and has no payment (checked below: such a line
+    # is one that the target does not know).
+    lost = {
+        str(doc["settles"].get("action_id"))
+        for rid, (_, doc) in lines.items()
+        if rid in seen
+        and _is_question(doc)
+        and isinstance(doc.get("settles"), dict)
+        and doc["settles"].get("says") == "never_arrived"
+    }
+    missing: list[str] = []
+    blocked: list[str] = []
+    unattributed: list[str] = []
+    for rid, (line_no, doc) in lines.items():
+        if rid in seen:
+            continue
+        gone = _payment(doc) in lost
+        covered = doc["target"] in hosts and not gone
+        if doc["outcome"] != "forwarded":
+            blocked.append(rid)
+        elif covered and not (_is_question(doc) and doc.get("upstream_status") is None):
+            missing.append(rid)
+        if doc["principal"] is None:
+            unattributed.append(rid)
+        else:
+            out.append(_gateway_only(doc, line_no=line_no, covered=covered, lost=gone))
+    return GatewayJoin(out, bypass, list(conflicts), missing, blocked, unattributed)
 
 
 #: strace open-family trace lines, as captured with
@@ -502,7 +628,8 @@ def parse_fs_audit_log(
             raise LogParseError(f"line {line_no}: unparseable strace open line")
         if not any(flag in m["args"] for flag in _WRITE_FLAGS):
             continue  # a read-only open is not an fs_write
-        path = _QUOTED_ARG.search(m["args"])
+        # the path is the first quoted argument; a later one is never tried in its place
+        path = _QUOTED_ARG.match(m["args"], max(m["args"].find('"'), 0))
         if path is None:
             raise LogParseError(f"line {line_no}: open call with no path argument")
         blocked = m["result"].startswith("-")

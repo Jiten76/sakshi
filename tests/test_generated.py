@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 import pytest
-from generated import drive, forge
+from generated import adversary, drive, forge
 
 from sakshi.ingest import CADDY_ACCESS_FIELDS, parse_json_access_log
 from sakshi.reconcile import Coverage, ReportedAction, Scope, reconcile
@@ -40,6 +40,12 @@ def _said(ts: float | None, path: str = "/a", status: str = "200") -> ReportedAc
 def test_generated_attacks_find_nothing() -> None:
     table = drive.campaign(runs=40, pairs=600, packs=200)
     wrong = {k: v for k, v in table.items() if any(v.get(b) for b in drive.BAD)}
+    assert not wrong, json.dumps(wrong, indent=1)
+
+
+def test_an_adversary_who_read_the_source_finds_nothing() -> None:
+    table = adversary.campaign(runs=15, pairs=150)
+    wrong = {k: v for k, v in table.items() if any(v.get(b) for b in adversary.BAD)}
     assert not wrong, json.dumps(wrong, indent=1)
 
 

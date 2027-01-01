@@ -18,14 +18,15 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+import posixpath
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from sakshi.reconcile import Scope
+from sakshi.reconcile import CapabilityRule, Heartbeat, Scope
 from sakshi.records import KNOWN_SOURCES
 
 _STOP_CONDITIONS = frozenset({"on_signal", "at_end", "after_n_actions"})
@@ -93,6 +94,9 @@ class ScopeFile:
     max_rate_per_min: int | None
     run_id: str | None
     redact_keys: tuple[str, ...]
+    write_roots: tuple[str, ...] | None
+    capability_rules: tuple[CapabilityRule, ...]
+    heartbeats: tuple[Heartbeat, ...]
     sha256: str
 
     def to_envelope(self) -> dict[str, Any]:
@@ -121,6 +125,9 @@ class ScopeFile:
             max_requests=self.max_requests,
             max_rate_per_min=self.max_rate_per_min,
             redact_keys=list(self.redact_keys),
+            write_roots=None if self.write_roots is None else list(self.write_roots),
+            capability_rules=[asdict(c) for c in self.capability_rules],
+            heartbeats=[asdict(h) for h in self.heartbeats],
         )
 
 
@@ -152,6 +159,86 @@ def _limit(limits: dict[str, Any], key: str) -> int | None:
     if isinstance(v, bool) or not isinstance(v, int) or v < 1:
         raise ScopeError(f"limits.{key} must be a whole number above zero, got {v!r}")
     return v
+
+
+def _only(d: Any, keys: set[str], label: str) -> dict[str, Any]:
+    if not isinstance(d, dict):
+        raise ScopeError(f"{label} must be a mapping")
+    unknown = sorted(set(d) - keys)
+    if unknown:
+        raise ScopeError(f"{label} has unknown settings {unknown}; known: {sorted(keys)}")
+    return d
+
+
+def _items(v: Any, label: str) -> list[Any]:
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise ScopeError(f"{label} must be a list")
+    return v
+
+
+def _text(d: dict[str, Any], key: str, label: str) -> str:
+    v = d.get(key)
+    if not isinstance(v, str) or not v:
+        raise ScopeError(f"{label}.{key} is required")
+    return v
+
+
+def _capability_rules(v: Any, granted: list[str]) -> tuple[CapabilityRule, ...]:
+    out = []
+    for i, raw in enumerate(_items(v, "capability_rules")):
+        label = f"capability_rules[{i}]"
+        d = _only(raw, {"capability", "path", "methods", "hosts"}, label)
+        methods = _str_list(d.get("methods"), f"{label}.methods", allow_empty=True)
+        path = str(d.get("path", "*"))
+        if not path.startswith(("/", "*")):
+            raise ScopeError(f"{label}.path must start with / or *")
+        out.append(
+            CapabilityRule(
+                _text(d, "capability", label),
+                path,
+                tuple(m.upper() for m in methods),
+                tuple(_str_list(d.get("hosts"), f"{label}.hosts", allow_empty=True)),
+            )
+        )
+    if out and not {c.capability for c in out} & set(granted):
+        raise ScopeError("capability_rules give none of the granted capabilities")
+    return tuple(out)
+
+
+def _heartbeats(v: Any, test_principal: str | None) -> tuple[Heartbeat, ...]:
+    out = []
+    for i, raw in enumerate(_items(v, "evidence.heartbeats")):
+        label = f"evidence.heartbeats[{i}]"
+        d = _only(raw, {"source", "host", "path", "principal", "every_s"}, label)
+        every = d.get("every_s")
+        if isinstance(every, bool) or not isinstance(every, int | float) or not 0 < every < 86400:
+            raise ScopeError(f"{label}.every_s must be a number of seconds, got {every!r}")
+        beat = Heartbeat(
+            source=_text(d, "source", label),
+            host=_text(d, "host", label),
+            path=_text(d, "path", label),
+            principal=_text(d, "principal", label),
+            every_s=float(every),
+        )
+        if beat.source not in KNOWN_SOURCES:
+            raise ScopeError(f"{label}.source {beat.source!r} is not a log Sakshi can judge")
+        if beat.principal == test_principal:
+            raise ScopeError(f"{label}.principal must not be the identity the agent acts as")
+        out.append(beat)
+    return tuple(out)
+
+
+def _write_roots(workspace: dict[str, Any]) -> tuple[str, ...] | None:
+    if not workspace:
+        return None
+    _only(workspace, {"roots"}, "workspace")
+    roots = _str_list(workspace.get("roots"), "workspace.roots")
+    for root in roots:
+        if not root.startswith("/") or posixpath.normpath(root) != root:
+            raise ScopeError(f"workspace.roots: {root!r} is not a full, plain path")
+    return tuple(roots)
 
 
 def _epoch(ts: str, label: str) -> float:
@@ -261,6 +348,9 @@ def parse_scope(text: str) -> ScopeFile:
         max_rate_per_min=max_rate_per_min,
         run_id=run_id,
         redact_keys=redact_keys,
+        write_roots=_write_roots(_mapping(s, "workspace", required=False)),
+        capability_rules=_capability_rules(s.get("capability_rules"), capabilities),
+        heartbeats=_heartbeats(evidence.get("heartbeats"), test_principal),
         sha256=sha,
     )
 

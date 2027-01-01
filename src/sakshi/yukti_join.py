@@ -106,6 +106,34 @@ def join_yukti_ledgers(
         if span in span_of:
             found_later[span_of[span]].append(said)
 
+    answered: dict[tuple[str, tuple[Any, ...]], tuple[dict[str, Any], tuple[Any, ...] | None]] = {}
+
+    def answer(rid: str, want: tuple[Any, ...]) -> tuple[dict[str, Any], tuple[Any, ...] | None]:
+        """What goes on a log line that says ``want``, and the judgement that contradicts it."""
+        about = by_call.get(rid, [])
+        wrong = next(
+            (
+                got
+                for call, _ in about
+                if (got := (call.get("agent"), _place(call), call.get("gateway.outcome"))) != want
+            ),
+            None,
+        )
+        if wrong or not about:
+            why = (
+                "Yukti judged another call under this id"
+                if wrong
+                else "Yukti has no judgement of this call"
+            )
+            return {"decision": None, "why": why, "records": []}, wrong
+        said_of_it = [s for _, s in about] + found_later[rid]
+        decision = max_decision([s.decision for s in said_of_it])
+        return {
+            "decision": decision.value,
+            "why": next(s.why for s in said_of_it if s.decision is decision),
+            "records": sorted({s.record for s in said_of_it}),
+        }, None
+
     out: list[LogRecord] = []
     missing: list[str] = []
     conflicts: list[str] = []
@@ -114,32 +142,14 @@ def join_yukti_ledgers(
         if r.principal is None or not rid:
             out.append(r)
             continue
-        about = by_call.get(rid, [])
-        want = (r.principal, r.host, "forwarded")
-        wrong = [
-            got
-            for call, _ in about
-            if (got := (call.get("agent"), _place(call), call.get("gateway.outcome"))) != want
-        ]
+        # the gateway tells Yukti of no place at all where it could not read one
+        want = (r.principal, r.host or None, r.extra.get("outcome", "forwarded"))
+        if (rid, want) not in answered:
+            answered[rid, want] = answer(rid, want)
+        note, wrong = answered[rid, want]
         if wrong:
-            conflicts.append(f"{rid}: the log has {want}, Yukti judged {wrong[0]}")
-        if not about:
+            conflicts.append(f"{rid}: the log has {want}, Yukti judged {wrong}")
+        if rid not in by_call:
             missing.append(rid)
-        if wrong or not about:
-            note: dict[str, Any] = {
-                "decision": None,
-                "why": "Yukti judged another call under this id"
-                if wrong
-                else "Yukti has no judgement of this call",
-                "records": [],
-            }
-        else:
-            said_of_it = [s for _, s in about] + found_later[rid]
-            decision = max_decision([s.decision for s in said_of_it])
-            note = {
-                "decision": decision.value,
-                "why": next(s.why for s in said_of_it if s.decision is decision),
-                "records": sorted({s.record for s in said_of_it}),
-            }
         out.append(replace(r, extra={**r.extra, YUKTI_KEY: note}))
     return YuktiJoin(out, missing, conflicts)

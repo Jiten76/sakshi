@@ -51,6 +51,7 @@ from sakshi.reconcile import (
     outcome_of,
     reconcile,
     with_stop,
+    without_heartbeats,
 )
 from sakshi.records import LogRecord
 from sakshi.stop_verify import StopVerification, verify_stop
@@ -146,7 +147,7 @@ def attest_run(
         list(reported), retained, scope, cov, scope_verdict=recorder, governed_only=governed_only
     )
     stop = verify_stop(
-        retained,
+        without_heartbeats(retained, scope),
         stop_time=scope.stop_time,
         agent_jobs=agent_jobs,
         test_principal=test_principal,

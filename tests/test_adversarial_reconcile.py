@@ -57,6 +57,7 @@ def _line(ts: float, method: str, host: str, uri: str, status: int, who: str = A
                 "headers": {"X-Principal": [who]},
             },
             "status": status,
+            "bytes_read": 0,
         }
     )
 

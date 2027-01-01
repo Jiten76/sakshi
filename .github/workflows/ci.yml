@@ -29,6 +29,9 @@ jobs:
       - name: Generated attacks (rules in tests/generated/RULES.md)
         run: python -m generated.drive --runs 1000 --pairs 20000 --packs 600
         env: {PYTHONPATH: "src:tests"}
+      - name: Attacks on content, gateway logs, file writes and coverage (RULES.md, R10 to R17)
+        run: python -m generated.adversary --runs 600 --pairs 6000
+        env: {PYTHONPATH: "src:tests"}
       - name: Forged evidence packs
         run: python -m generated.forge
         env: {PYTHONPATH: "src:tests"}

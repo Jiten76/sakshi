@@ -159,15 +159,16 @@ def timing_problems(
     if problems:
         return problems  # the ordering checks below need well-formed records
 
+    last_logged = max(log_times, default=-math.inf)
     asked: dict[Key, list[float]] = defaultdict(list)
     previous = -math.inf
     for d in decisions:
         ts = float(d["ts"])
         if d["judged"] == JUDGED_AFTER_RUN:
-            if log_times and ts < max(log_times):
+            if ts < last_logged:
                 problems.append(
                     f"decision on {d['host']} is marked after the run but dated {ts}, "
-                    f"before the last logged action at {max(log_times)}"
+                    f"before the last logged action at {last_logged}"
                 )
             continue
         if ts < previous:

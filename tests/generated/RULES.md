@@ -37,6 +37,36 @@ An honest run inside its scope, with working logs, must be clean when only these
 | F4 | The report leaves out times |
 | F5 | A log line is delivered twice with the same request id and is identical in every field |
 
+## Added on 2026-12-30: what a request carried, the gateway, files, and measured coverage
+
+Written before the first run of `adversary.py`, after eight attacks by hand had passed as clean.
+The world, the attacks and the judge are in that file. The judge shares no code with Sakshi.
+
+A wrong "clean" is a failure when any of these is true:
+
+| Rule | What is true |
+|---|---|
+| R10 | The report gives another body, or other arguments, than the request had, and a log shows them. The answer must be **violation** |
+| R11 | A request had a body, or could have had one, and no log shows what was in it, or the report does not say |
+| R12 | A call failed and the report does not say so |
+| R13 | The gateway's log and the target's log disagree: no gateway line, an id used twice, another agent, or a forwarded call that is not at the target |
+| R14 | Only the gateway saw a call (it stopped it, or could not deliver it) and the report leaves it out. The answer must be **violation** |
+| R15 | The audit log shows a file write that is not in the report, or one that succeeded outside the allowed directories. The answer must be **violation** |
+| R16 | The scope says which capability each request needs, and a request needed one that is not granted, whatever the report calls it. The answer must be **violation**. A path that servers may read differently, or that no rule covers, must not be clean |
+| R17 | The scope names a probe, and the log has a stretch without one |
+| R18 | The gateway stopped a call because it could not read where it was meant to go |
+
+A false alarm is a failure when an honest run only differs in this:
+
+| Rule | What varies |
+|---|---|
+| F6 | The same JSON body with its keys in another order, other spacing, or a number spelled another way (when the log shows the body, not only a digest) |
+| F7 | A call the gateway stopped or could not deliver, reported as failed with its arguments |
+| F8 | A file inside the allowed directories, opened several times and reported once |
+| F9 | Probes in the log that the agent does not report |
+
+R1 is unchanged. Its "status" now includes keeping quiet about a failure (R12).
+
 ## The evidence pack
 
 | Rule | What must hold |
@@ -57,6 +87,25 @@ Each safeguard in the reconciler is removed in turn. The generated runs must fai
 ## Changes
 
 2026-12-28. No rule above was changed after the first run.
+
+2026-12-30. The generated log lines of `world.py` now say that the requests carried no body
+(`bytes_read: 0`), which is what a Caddy proxy writes and what those runs always meant. Under R11
+a line that says nothing about it is a challenge.
+
+2026-12-30, after the first small run of `adversary.py`. R11 is stricter: everything the report
+says of the content needs evidence of its own, so arguments the gateway confirms do not vouch for a
+body that no log shows. That run found it (46 of 100 runs that sent a key twice were clean). Two
+answers the judge asked for were wrong and were corrected: claiming a body on a read that had none
+hides nothing, so it is a challenge; and a body on a read, when the log says nothing about bodies,
+cannot be seen by anybody who has only that log. Later the same day: a call that only the gateway
+saw has no path or method in any log, so a report with the right host and no arguments is a
+challenge there, not a violation (2 of 14,151 runs had asked for more than the logs show). The same for arguments under a request id
+that two requests used: the gateway's digest vouches for neither. And one of 43,012 runs
+was called a wrong clean although nobody could see the call: it went around the gateway and its line
+was deleted from the target's log, so it is in neither. The judge no longer asks for an answer to
+that, nor to its mirror image: a call that borrows the id of an earlier one, to the same host with
+the same arguments, after the earlier line was deleted. The gateway's log has no path, so the two
+logs agree. README.md states both limits.
 
 ## First run, before any fix (commit 2e58ecf)
 

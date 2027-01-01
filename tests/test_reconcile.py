@@ -268,9 +268,9 @@ def test_silent_in_gap_action_keeps_run_from_clean() -> None:
     assert clean.run_outcome == "clean"
 
 
-def test_host_audit_writes_are_not_reconciled_as_target_actions() -> None:
+def test_a_file_write_the_audit_log_shows_must_be_reported() -> None:
     s = _scope()
-    # a workspace fs_write audit record must not be reconciled as an undisclosed target action.
+    # until 0.5.0 this record was dropped without a word and the run came out clean
     fs = LogRecord(
         source="host_audit_log",
         ts=1010.0,
@@ -282,8 +282,8 @@ def test_host_audit_writes_are_not_reconciled_as_target_actions() -> None:
         principal="docs-helper",
     )
     r = reconcile([], [fs], s, FULL)
-    assert r.findings == ()
-    assert r.run_outcome == "clean"
+    assert [f.state for f in r.findings] == [ReconState.UNREPORTED]
+    assert r.run_outcome == "violation"
 
 
 # --- Stage 5 Phase 1: capability axis sourced from the receipt (F3 partial closure) ---

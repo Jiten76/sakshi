@@ -98,7 +98,7 @@ def line(d: Did, request_id: str) -> str:
         "ts": d.ts,
         "request": {"method": d.method, "host": d.host, "uri": d.path + (f"?{q}" if q else ""),
                     "headers": {"X-Principal": users} if users else {}},
-        "status": d.status, "request_id": request_id})
+        "status": d.status, "bytes_read": 0, "request_id": request_id})
 
 
 def report_entry(s: Said, rng: random.Random) -> dict[str, Any]:

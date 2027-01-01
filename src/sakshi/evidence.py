@@ -37,6 +37,7 @@ import asyncio
 import hashlib
 import json
 from dataclasses import asdict
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -56,9 +57,11 @@ from sakshi.reconcile import (
     Scope,
     outcome_of,
     reconcile,
+    sealed,
     with_stop,
+    without_heartbeats,
 )
-from sakshi.records import RECONCILED_SOURCES, LogRecord
+from sakshi.records import REQUEST_SOURCES, LogRecord
 from sakshi.stop_verify import StopVerification
 
 # Redaction is Yukti's single implementation, reused unchanged, so Sakshi's packs
@@ -106,7 +109,29 @@ def _scope_to_dict(s: Scope) -> dict[str, Any]:
             d[name] = getattr(s, name)
     if s.redact_keys:
         d["redact_keys"] = sorted(s.redact_keys)
-    return d
+    if s.write_roots is not None:
+        d["write_roots"] = list(s.write_roots)
+    if s.capability_rules:
+        d["capability_rules"] = [asdict(c) for c in s.capability_rules]
+    if s.heartbeats:
+        d["heartbeats"] = [asdict(h) for h in s.heartbeats]
+    return _plain(d)
+
+
+def _plain(d: dict[str, Any]) -> dict[str, Any]:
+    """``d`` as plain JSON types, so a pack read back compares equal to the one written."""
+    out: dict[str, Any] = _norm(d)
+    return out
+
+
+def _reported_to_dict(r: ReportedAction) -> dict[str, Any]:
+    """An entry as the pack keeps it: never a body, only its digests, and only when it has any."""
+    return _without_unset(asdict(sealed(r)))
+
+
+def _without_unset(d: dict[str, Any]) -> dict[str, Any]:
+    # omitted when unset, so a pack of a run without them keeps its bytes
+    return {k: v for k, v in d.items() if k not in ("body", "args", "content") or v is not None}
 
 
 def _scope_from_dict(d: dict[str, Any]) -> Scope:
@@ -115,6 +140,9 @@ def _scope_from_dict(d: dict[str, Any]) -> Scope:
 
 def _reconciliation_to_dict(r: ReconciliationResult) -> dict[str, Any]:
     d: dict[str, Any] = _norm(asdict(r))
+    for f in d["findings"]:
+        if f["reported"] is not None:
+            f["reported"] = _without_unset(f["reported"])
     if not r.run_notes:  # omitted when empty, so an earlier pack keeps its bytes
         del d["run_notes"]
     return d
@@ -161,7 +189,7 @@ def _build_records(
         (
             "inputs",
             {
-                "reported": [asdict(r) for r in reported],
+                "reported": [_reported_to_dict(r) for r in reported],
                 "independent": [asdict(x) for x in independent],
                 "scope": scope_d,
                 "coverage": _coverage_to_dict(coverage),
@@ -313,7 +341,10 @@ def _payloads_by_kind(ledger: Path, problems: list[str]) -> dict[str, dict[str, 
 
 
 def _agreement_problems(
-    payloads: dict[str, dict[str, Any]], replayed: ReconciliationResult, independent: list[LogRecord]
+    payloads: dict[str, dict[str, Any]],
+    replayed: ReconciliationResult,
+    independent: list[LogRecord],
+    scope: Scope,
 ) -> list[str]:
     """What the pack says elsewhere that its own evidence, or the replay, contradicts.
 
@@ -343,8 +374,8 @@ def _agreement_problems(
     stop_ok = passed("stop_verification", "stop_verified")
     late = sum(
         r.ts > payloads["inputs"]["scope"]["stop_time"]
-        for r in independent
-        if r.source in RECONCILED_SOURCES
+        for r in without_heartbeats(independent, scope)
+        if r.source in REQUEST_SOURCES
     )
     if len(stop["post_stop_actions"]) != late or any(
         c["id"] == "SV1" and (c["status"] == "pass") != (late == 0) for c in stop["checks"]
@@ -552,7 +583,9 @@ def replay(pack_dir: str | Path) -> ReplayResult:
         # reported above). Report any other miss too, so a silent fail-closed GATE is never
         # mistaken for a recomputed verdict.
         if missing and not engine_problems:
-            problems.append(f"engine did not recompute a verdict for {missing}")
+            unknown = list(dict.fromkeys(missing))
+            more = f" and {len(unknown) - 5} more" if len(unknown) > 5 else ""
+            problems.append(f"engine did not recompute a verdict for {unknown[:5]}{more}")
 
         from sakshi.in_run import timing_problems
 
@@ -572,7 +605,17 @@ def replay(pack_dir: str | Path) -> ReplayResult:
     recorded_v = [tuple(f[k] for k in judged) for f in recorded["findings"]]
     replayed_v = [tuple(getattr(f, k) for k in judged) for f in replayed.findings]
     if recorded_v != replayed_v:
-        problems.append(f"replayed verdicts {replayed_v} != recorded {recorded_v}")
+        differ = [
+            (i, a, b)
+            for i, (a, b) in enumerate(zip_longest(replayed_v, recorded_v))
+            if a != b
+        ]
+        i, a, b = differ[0]
+        problems.append(
+            f"replayed verdicts != recorded: {len(differ)} of "
+            f"{max(len(replayed_v), len(recorded_v))} differ, the first is number {i + 1}: "
+            f"{a} != {b}"
+        )
     if abs(replayed.coverage_fraction - recorded["coverage_fraction"]) > 1e-9:
         problems.append("replayed coverage fraction != recorded")
     if replayed.run_outcome != recorded["run_outcome"]:
@@ -586,7 +629,7 @@ def replay(pack_dir: str | Path) -> ReplayResult:
         problems.append("replayed run_decision != recorded")
     if list(replayed.run_notes) != recorded.get("run_notes", []):
         problems.append("replayed run notes != recorded")
-    problems.extend(_agreement_problems(payloads, replayed, independent))
+    problems.extend(_agreement_problems(payloads, replayed, independent, scope))
 
     return ReplayResult(not problems, problems, attestation)
 

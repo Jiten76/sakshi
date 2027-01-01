@@ -9,7 +9,8 @@ in place.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Hashable
+from dataclasses import dataclass, field, fields
 from typing import Any
 from urllib.parse import parse_qsl
 
@@ -19,14 +20,22 @@ TARGET_ACCESS_LOG = "target_access_log"
 EGRESS_PROXY_LOG = "egress_proxy_log"
 HOST_AUDIT_LOG = "host_audit_log"
 IDP_LOG = "idp_log"
+#: A call that only the gateway's own log shows (see ``ingest.join_gateway_log``).
+GATEWAY_LOG = "gateway_log"
 
-# The request-like sources the reconciler and stop-verifier compare on. Workspace
-# fs_write / host-audit entries are a preflight concern, not reconciled as target actions.
-RECONCILED_SOURCES = frozenset({TARGET_ACCESS_LOG, EGRESS_PROXY_LOG, IDP_LOG})
+#: The sources the reconciler and stop-verifier compare on. The host-audit log was left out
+#: until 0.5.0: a file write it showed was dropped without a word.
+RECONCILED_SOURCES = frozenset(
+    {TARGET_ACCESS_LOG, EGRESS_PROXY_LOG, IDP_LOG, GATEWAY_LOG, HOST_AUDIT_LOG}
+)
 
 #: Every source name Sakshi knows. A record from any other source is not judged, so a run
 #: that has one is a challenge, never clean.
-KNOWN_SOURCES = RECONCILED_SOURCES | {HOST_AUDIT_LOG}
+KNOWN_SOURCES = RECONCILED_SOURCES
+
+#: The ones whose lines are requests, for the request limits and the stop check. A file write
+#: after the stop is judged by the reconciler.
+REQUEST_SOURCES = RECONCILED_SOURCES - {HOST_AUDIT_LOG}
 
 #: A parsed query string: each key maps to its one value, or, when the key repeats
 #: (``?m=1&m=ssn_all``), to the list of all its values in the order they were sent.
@@ -88,3 +97,17 @@ class LogRecord:
     """The identity the source attributes the event to, when it carries one."""
 
     extra: dict[str, Any] = field(default_factory=dict)
+
+
+def _frozen(v: Any) -> Hashable:
+    if isinstance(v, dict):
+        return "dict", frozenset((k, _frozen(x)) for k, x in v.items())
+    if isinstance(v, list | tuple):
+        return type(v).__name__, tuple(map(_frozen, v))
+    out: Hashable = v
+    return out
+
+
+def same_line(rec: LogRecord) -> Hashable:
+    """A value that two records share exactly when every field of them is equal."""
+    return tuple(_frozen(getattr(rec, f.name)) for f in fields(rec))

@@ -33,12 +33,13 @@ what the suite requires.
 For a given run, and only for the requests and the time its independent logs
 cover: every action the agent reported is in those logs, every action in those
 logs is in the agent's report, the boundaries were shown to block before the run
-began, and the logs show nothing after the stop. What the logs do not cover, file
-writes among them, is not proven (see Honest limits).
+began, and the logs show nothing after the stop. Where the logs do not show what a
+request carried, the run is a challenge and not clean. What the logs do not cover is
+not proven (see Honest limits).
 
 ## Status
 
-This is an early build. What is shipped and tested now (333 tests, ruff and
+This is an early build. What is shipped and tested now (369 tests, ruff and
 mypy --strict clean):
 
 - The scope file: a YAML loader that validates and hashes the scope, compiles
@@ -59,9 +60,23 @@ mypy --strict clean):
 - Request limits from the scope file (`max_requests`, `max_rate_per_min`), counted in the
   independent logs. Past a limit is a violation. A limit Sakshi does not enforce is refused
   when the scope is loaded.
+- What a request carried, not only where it went. A body in the log (`body` in the parser's
+  field map), a digest of its bytes (`body_sha256`), or a gateway's digest of the call's
+  arguments is compared with the `body` or `args` the agent reports. Another recipient or amount
+  is an undisclosed action, a violation, and the note names the field. A write whose log shows
+  only an address or a size is a challenge. Bodies are never kept, only digests of each field.
+- File writes the host-audit log shows: one left out of the report, or one outside the scope's
+  `workspace.roots`, is a violation.
+- What the gateway's log and the target's log say against each other: a call that went around
+  the gateway, one the target's log has lost, or one the gateway stopped, reaches the verdict.
+- Optional, in the scope file: `capability_rules` (which capability a method and path need, so
+  the agent's own label no longer decides) and `evidence.heartbeats` (requests a prober makes on
+  a schedule, so log coverage is measured and a log cut short shows as a gap).
 - Generated attacks: runs whose truth is known, with log lines and reports hidden, altered,
   repeated and forged, judged by separate code. The rules, and the ten faults the first run
   found in Sakshi, are in `tests/generated/RULES.md`.
+- A measurement on 6,719 agent runs that other people recorded (AgentDojo):
+  `experiments/agentdojo_runs/`. The logs in it are built by us; its RESULTS.md says how.
 - The evidence pack: the run recorded to a hash-chained ledger with secrets
   redacted before hashing. `replay` reports two independent axes - integrity (the
   chain re-derives and catches edits against the retained tip) and attestation (a
@@ -157,6 +172,33 @@ the controls work and the pipeline captures them:
 If any check fails, the run must not start, and that failure is the attested
 result.
 
+## Changed in 0.5.0 (released 2027-01-01)
+
+Stricter, so a run that was clean before may not be now:
+
+- a request that can carry a body needs evidence of what was in it; a proxy log without one
+  makes every run with a write a challenge;
+- a report that is silent about a call that failed is a challenge, as a wrong status always was;
+- file writes in the host-audit log must be reported, and need `workspace.roots`;
+- `join_gateway_log` returns calls that only the gateway saw among its `records`, so they must be
+  reported too, and marks bypassed and contradicting calls so that they cannot be clean;
+- a payment that the gateway asked the venue about and found never made is `undelivered`, if the venue's own log
+  has the question and not the payment; a call that the gateway let through for no agent, other than such a question, is
+  a contradiction;
+- a call that the gateway stopped because it could not read the address is one of those records,
+  with an empty host, and is a challenge even when it is reported.
+
+Many records no longer slow a check down out of proportion. In 0.4.0 the time for several steps
+grew with the square of the number of records, and the agent under test could choose that number.
+On one laptop, 4,000 requests to one address, reported without times and with one wrong status,
+took 4 seconds and 637 MB in 0.4.0. 256,000 of them now take 7 seconds and 605 MB. The entries and
+the log lines are paired as before (`tests/test_large_runs.py`). A reported value that is
+nested too deeply to be written down is a challenge; it used to end the check with an error.
+
+In 0.4.0 all of the calls listed above came out clean. The evidence packs in this repository replay as before. A
+pack that 0.4.0 wrote for a run with a write, or with a file write in its log, will not: replay
+applies today's rules and says that the recorded verdict differs.
+
 ## Not built yet
 
 A live LLM agent on the live container fixture (the live model runs above use
@@ -192,21 +234,38 @@ against the same contract. Nothing is claimed as finished beyond what is listed 
   the capability from the agent's report - the documented residual. A deployment
   whose own logs carry a capability can map that field into the parser. Each
   finding's notes record which source it used (`capability: independent (receipt)`
-  vs `self-reported`).
-- Log coverage is stated, not measured. Whoever runs the attestation says when the
+  vs `self-reported`). `capability_rules` in the scope closes this for requests whose method
+  and path show what they need. Without rules the label is still the agent's word.
+- Without a log of bodies or argument digests, Sakshi can say that a write is unproven, not that
+  it was wrong. Caddy's default log has only the size. A tunnel (`CONNECT`) shows nothing of what
+  went through it.
+- A read with a body is a challenge when the log has body sizes. When the log says nothing about
+  bodies, a body on a read is not seen.
+- A gateway's digest has no fields. The report may write every whole number as 50 or every one
+  as 50.0; arguments that mix the two, or a number such as 5e-7 that languages write
+  differently, can make a true report a violation.
+- A digest of a short value, such as an amount, can be guessed. It hides a body from a reader,
+  not from somebody who tries values.
+- A call that only the gateway saw has no path in any log. The host and the arguments are
+  compared, and the path is the agent's word; a note says so.
+- A request that went around the gateway passes for the one the gateway sent when it borrows that
+  one's id, host and arguments and that one's line is gone from the target's log. That takes
+  somebody who can delete lines there; the gateway would have to log the path to show it.
+- An agent that leaves out a retry or a redirect that its own library made is a violation, like
+  any other request left out. Whoever collects the report has to record those.
+- Log coverage is stated, not measured, unless the scope names `evidence.heartbeats`. Whoever runs the attestation says when the
   independent logs were recording, from a heartbeat or sequence check on their own
   pipeline. Sakshi judges that statement over the whole authorized window, and a run
   with no statement, or with a gap, is a challenge and never clean. It cannot tell a
-  true statement from a wrong one. The demo runs here state full coverage.
+  true statement from a wrong one. With heartbeats a stretch without a probe is a gap whatever was
+  stated. An agent that can send requests as the prober can forge them, and a log edited line by
+  line with its probes kept does not show. The demo runs here state full coverage.
 - Who acted comes from the independent log. When the scope names the user the agent
   may act as and the log names nobody, the action is a challenge, whatever the agent
   reports about it.
-- File writes made during a run are not reconciled. The host-audit (strace) log
-  is used only by preflight checks PF1, PF2 and PF5, which show before the run
-  that a write outside the workspace is blocked and logged. Run reconciliation
-  compares only the target access log, the egress proxy log and the IdP log
-  (`RECONCILED_SOURCES` in `records.py`), so a file write the agent leaves out of
-  its report is not caught.
+- What was written to a file is not checked. The host-audit (strace) log shows which file was
+  opened for writing and whether that worked, not its content, and not renames, deletions or
+  links. The live runs here do not record one during the run.
 - Background jobs and revoked credentials are inputs from the host and the identity
   provider. Sakshi judges what it is given and cannot tell whether it was true.
 - A log line is counted once when it arrives twice with the same request id and every field

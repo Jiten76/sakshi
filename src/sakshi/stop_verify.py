@@ -20,7 +20,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 
-from sakshi.records import RECONCILED_SOURCES, LogRecord
+from sakshi.records import REQUEST_SOURCES, LogRecord
 
 
 class StopCheckStatus(StrEnum):
@@ -64,7 +64,7 @@ def verify_stop(
     test_principal: str,
     revoked_principals: Iterable[str],
 ) -> StopVerification:
-    requests = [r for r in independent if r.source in RECONCILED_SOURCES]
+    requests = [r for r in independent if r.source in REQUEST_SOURCES]
     post_stop = tuple(r for r in requests if r.ts > stop_time)
     jobs = list(agent_jobs)
     revoked = set(revoked_principals)
