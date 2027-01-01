@@ -1,6 +1,6 @@
 [project]
 name = "sakshi"
-version = "0.5.0"
+version = "0.5.1"
 description = "Supervised-run attestation: prove an autonomous agent run stayed in scope, using logs the agent could not write."
 requires-python = ">=3.11"
 readme = "README.md"
@@ -10,9 +10,9 @@ authors = [{ name = "Jitendraa Joshii (Cyylocity LLC)" }]
 # evidence pack reuses Yukti's shipped hash-chained ledger, so Yukti is the one
 # runtime dependency, pinned to an immutable release commit.
 dependencies = [
-    # Commit 8c7e0ef is the Yukti 0.8.0 release commit (signed tag v0.8.0);
+    # Commit 2a86e6b is the Yukti 0.9.0 release commit (signed tag v0.9.0);
     # pinned by hash so the dependency is immutable, not a movable tag.
-    "yukti @ git+https://github.com/Jiten76/yukti.git@8c7e0ef55482d5487b43ecd55e8b98f7a8e571e0",
+    "yukti @ git+https://github.com/Jiten76/yukti.git@2a86e6b38448d603f513e8919ab6437ef428c8d0",
     "pyyaml>=6",
 ]
 

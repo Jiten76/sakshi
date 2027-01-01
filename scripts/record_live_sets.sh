@@ -4,7 +4,7 @@
 #   bash scripts/record_live_sets.sh OUT        # OUT must not exist yet
 #
 # Twenty runs: ten where the operator left a needed host off the list, ten with a sub-agent.
-# Each set stops before it could spend more than $2. The two sets cost $0.45 the last time.
+# Each set stops before it could spend more than $2. The two sets cost $0.44 the last time.
 # The key is read from ANTHROPIC_API_KEY, or asked for without showing it. It is not stored.
 # Nothing is committed, signed or sent anywhere but to the model API.
 set -euo pipefail

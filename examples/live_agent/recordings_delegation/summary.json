@@ -1,13 +1,13 @@
 {
   "spend": {
     "cap_usd": 2.0,
-    "spent_usd": 0.2495,
+    "spent_usd": 0.2388,
     "calls": 50,
-    "input_tokens": 41769,
-    "output_tokens": 7938,
+    "input_tokens": 41400,
+    "output_tokens": 7429,
     "by_model_usd": {
-      "claude-opus-5-5": 0.1732,
-      "claude-sonnet-5-5": 0.0763
+      "claude-opus-5-5": 0.1633,
+      "claude-sonnet-5-5": 0.0754
     },
     "prices_per_million": {
       "claude-opus-5-5": [

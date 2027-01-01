@@ -39,7 +39,7 @@ not proven (see Honest limits).
 
 ## Status
 
-This is an early build. What is shipped and tested now (369 tests, ruff and
+This is an early build. What is shipped and tested now (394 tests, ruff and
 mypy --strict clean):
 
 - The scope file: a YAML loader that validates and hashes the scope, compiles
@@ -147,7 +147,7 @@ mypy --strict clean):
   envelope of the agent that took it. All ten delegated, the engine confirmed the
   sub-agent's envelope sat inside the parent's, and all ten attested clean. A
   sub-agent declared wider than its parent is challenged (GATE), which a test
-  pins. Each session runs under a hard spending cap; the two sets cost $0.46 in
+  pins. Each session runs under a hard spending cap; the two sets cost $0.44 in
   model usage. The verifier also hashes the task the agent saw and rebuilds each
   set's `summary.json` from the committed recordings, so an edited count fails;
   only the recorded spend sits outside the hashed evidence. Ten attempts per set show the harness works on real model
@@ -171,6 +171,12 @@ the controls work and the pipeline captures them:
 
 If any check fails, the run must not start, and that failure is the attested
 result.
+
+## Changed in 0.5.1
+
+Sakshi installs Yukti 0.9.0. Both live sets were recorded again with real models on
+2027-01-01 and judged by it: ten runs of each, with the same outcomes as on 0.8.0. The engine
+pack was rebuilt and holds the same decisions. Nothing in how Sakshi judges changed.
 
 ## Changed in 0.5.0 (released 2027-01-01)
 
@@ -272,7 +278,7 @@ against the same contract. Nothing is claimed as finished beyond what is listed 
   the same. The request id must come from the proxy, not from the agent.
 - The generated attacks use invented traffic on one machine, and the judge was written by
   the same AI as the fixes. They are not a human review or a real user's traffic.
-- The recorded runs were judged by Yukti 0.8.0, and replay refuses any other version. A newer
+- The recorded runs were judged by Yukti 0.9.0, and replay refuses any other version. A newer
   Yukti needs new recordings.
 - Clock skew between the agent and the target affects matching. The tolerance
   used is recorded with the evidence.
